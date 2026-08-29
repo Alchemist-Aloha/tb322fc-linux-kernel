@@ -5,9 +5,11 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/pm_runtime.h>
@@ -1917,6 +1919,31 @@ static int disp_cc_sm8750_probe(struct platform_device *pdev)
 	if (IS_ERR(regmap)) {
 		ret = PTR_ERR(regmap);
 		goto err_put_rpm;
+	}
+
+	/*
+	 * Some bootloaders (e.g. stock AYN UEFI on the AYN Odin 3) leave the
+	 * display block fully active at ExitBootServices: dispcc PLLs locked,
+	 * MDSS core/int2/rscc out of reset and downstream branches running.
+	 * The kernel's later mdss_reset()/PLL configure happens on top of this
+	 * live state and the DPU command-mode panel gets stuck (kickoff timeout
+	 * / encoder reset failure). Renegade LinuxLoader documents the same as
+	 * the dispcc "DisableDisplayHW" workaround on the bootloader side.
+	 *
+	 * On Lenovo Elden, mirror that workaround from the kernel: assert the
+	 * three dispcc block resets so MDSS core / INT2 / RSCC come up in a
+	 * known-zero state, hold for one full ~30 Hz frame, then release.
+	 * clk_*_pll_configure() and qcom_cc_really_probe() then program the
+	 * block from scratch the same way they would on a cold boot.
+	 */
+	if (of_machine_is_compatible("lenovo,elden")) {
+		regmap_write(regmap, 0x8000, 0x1); /* DISP_CC_MDSS_CORE_BCR */
+		regmap_write(regmap, 0xa000, 0x1); /* DISP_CC_MDSS_CORE_INT2_BCR */
+		regmap_write(regmap, 0xc000, 0x1); /* DISP_CC_MDSS_RSCC_BCR */
+		msleep(50);
+		regmap_write(regmap, 0xc000, 0x0);
+		regmap_write(regmap, 0xa000, 0x0);
+		regmap_write(regmap, 0x8000, 0x0);
 	}
 
 	clk_taycan_elu_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
