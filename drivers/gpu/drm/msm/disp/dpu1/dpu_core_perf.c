@@ -11,6 +11,9 @@
 #include <linux/sort.h>
 #include <linux/clk.h>
 #include <linux/bitmap.h>
+#include <linux/of.h>
+
+#include <drm/drm_modeset_lock.h>
 
 #include "dpu_kms.h"
 #include "dpu_trace.h"
@@ -190,6 +193,10 @@ int dpu_core_perf_crtc_check(struct drm_crtc *crtc,
 	/* obtain new values */
 	_dpu_core_perf_calc_crtc(&kms->perf, crtc, state, &dpu_cstate->new_perf);
 
+	/* Other pending CRTCs may not have assigned their pipes yet. */
+	if (of_machine_is_compatible("lenovo,elden"))
+		return 0;
+
 	dpu_core_perf_aggregate(crtc->dev, dpu_crtc_get_client_type(crtc), &perf);
 
 	/* convert bandwidth to kb */
@@ -206,6 +213,67 @@ int dpu_core_perf_crtc_check(struct drm_crtc *crtc,
 	} else if (bw > threshold) {
 		DPU_ERROR("exceeds bandwidth: %ukb > %ukb\n", bw,
 				threshold);
+		return -E2BIG;
+	}
+
+	return 0;
+}
+
+/**
+ * dpu_core_perf_atomic_check - validate Elden's prepared atomic transaction
+ * @kms: DPU backend
+ * @state: transaction after drm_atomic_helper_check() has succeeded
+ *
+ * Each touched CRTC has now assigned resources and calculated new_perf. Lock
+ * the untouched CRTCs before reading their committed votes, without adding
+ * unprepared CRTC states to the already-checked transaction. The acquire
+ * context owns these locks; -EDEADLK is handled by the atomic caller's retry.
+ */
+int dpu_core_perf_atomic_check(struct dpu_kms *kms,
+		struct drm_atomic_commit *state)
+{
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *crtc_state;
+	struct dpu_core_perf_params perf = { 0 };
+	u64 bw;
+	u32 threshold;
+	bool has_rt = false;
+	int i, ret;
+
+	if (!of_machine_is_compatible("lenovo,elden"))
+		return 0;
+	if (!kms || !state || !state->acquire_ctx || !kms->perf.perf_cfg)
+		return -EINVAL;
+
+	/* Transactions without an RT CRTC do not change its bandwidth. */
+	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+		if (dpu_crtc_get_client_type(crtc) != NRT_CLIENT) {
+			has_rt = true;
+			break;
+		}
+	}
+	if (!has_rt)
+		return 0;
+
+	drm_for_each_crtc(crtc, kms->dev) {
+		ret = drm_modeset_lock(&crtc->mutex, state->acquire_ctx);
+		if (ret)
+			return ret;
+	}
+
+	/* The helper has finished every pending CRTC, independent of order. */
+	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+		if (dpu_crtc_get_client_type(crtc) == NRT_CLIENT)
+			continue;
+		dpu_core_perf_aggregate_atomic(crtc, crtc_state, &perf);
+		break;
+	}
+
+	bw = DIV_ROUND_UP_ULL(perf.bw_ctl, 1000);
+	threshold = kms->perf.perf_cfg->max_bw_high;
+	if (!threshold || bw > threshold) {
+		DPU_ERROR("atomic bandwidth %llukB/s exceeds limit %ukB/s\n",
+			  bw, threshold);
 		return -E2BIG;
 	}
 
