@@ -9,6 +9,7 @@
 #include "dpu_hw_mdss.h"
 #include "dpu_hw_util.h"
 #include "dpu_formats.h"
+#include "dpu_hw_qseed3_v11.h"
 
 struct dpu_hw_sspp;
 
@@ -146,11 +147,26 @@ struct dpu_hw_pixel_ext {
  *             such as decimation, flip etc to program this field
  * @dst_rect: destination ROI.
  * @rotation: simplified drm rotation hint
+ * @mixer_x: global horizontal destination origin of the mixer this pipe
+ *           drives. Used to translate the per-pipe dst_rect back to global
+ *           destination coordinates when computing QSEED3 V11 axes.
+ * @qseed3_v11_valid: true when the QSEED3 V11 RGB axis calculator produced
+ *                    valid per-axis preload/phase/extension data for this
+ *                    pipe (inline 90/270 rotation on RGB, QSEED3 V11 scaler).
+ * @qseed3_v11: cached QSEED3 V11 axis results, [0] = X, [1] = Y. These are
+ *              computed on post-rotation pipe coordinates.
+ * @src_ext_rect: physical pre-rotation extended source rectangle derived from
+ *                the post-rotation axis fetch_before/fetch_after values. Only
+ *                valid when @qseed3_v11_valid is true.
  */
 struct dpu_sw_pipe_cfg {
 	struct drm_rect src_rect;
 	struct drm_rect dst_rect;
 	unsigned int rotation;
+	int mixer_x;
+	bool qseed3_v11_valid;
+	struct dpu_qseed3_axis qseed3_v11[2];
+	struct drm_rect src_ext_rect;
 };
 
 /**
