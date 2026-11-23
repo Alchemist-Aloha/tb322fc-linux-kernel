@@ -148,6 +148,12 @@ struct msm_gpu_devfreq {
 	 * cycles since last sampling period.
 	 */
 	u64 busy_cycles;
+	/** @monitor_busy_cycles: Independent baseline for userspace telemetry. */
+	u64 monitor_busy_cycles;
+	/** @monitor_busy_ns: Cumulative whole-GPU busy time, protected by lock. */
+	u64 monitor_busy_ns;
+	/** @monitor_enabled: Start accounting only after the first sysfs read. */
+	bool monitor_enabled;
 	/** @time: Time of last sampling period.  */
 	ktime_t time;
 	/** @idle_time: Time of last transition to idle.  */
