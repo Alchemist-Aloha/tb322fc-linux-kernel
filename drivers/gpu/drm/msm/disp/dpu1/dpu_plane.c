@@ -558,6 +558,10 @@ static void dpu_plane_setup_qseed3_v11(struct dpu_sw_pipe_cfg *pipe_cfg,
 	fetch_right = ext->x2 - src->x2;
 	fetch_top = src->y1 - ext->y1;
 	fetch_btm = ext->y2 - src->y2;
+	if (pipe_cfg->rotation & DRM_MODE_REFLECT_X)
+		swap(fetch_left, fetch_right);
+	if (pipe_cfg->rotation & DRM_MODE_REFLECT_Y)
+		swap(fetch_top, fetch_btm);
 
 	for (i = 0; i < DPU_MAX_PLANES; i++) {
 		pixel_ext->left_ftch[i] = fetch_left;
