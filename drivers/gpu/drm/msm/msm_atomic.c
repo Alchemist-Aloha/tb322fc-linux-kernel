@@ -212,6 +212,12 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
 	if (ret)
 		return ret;
 
+	if (kms && kms->funcs && kms->funcs->atomic_check) {
+		ret = kms->funcs->atomic_check(kms, state);
+		if (ret)
+			return ret;
+	}
+
 	return drm_dp_mst_atomic_check(state);
 }
 

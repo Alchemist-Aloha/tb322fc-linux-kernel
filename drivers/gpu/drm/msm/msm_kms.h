@@ -69,6 +69,14 @@ struct msm_kms_funcs {
 	int (*check_mode_changed)(struct msm_kms *kms, struct drm_atomic_commit *state);
 
 	/**
+	 * @atomic_check:
+	 *
+	 * Validate backend-wide limits after the helper has prepared every
+	 * plane and CRTC. Must propagate modeset-lock errors to the caller.
+	 */
+	int (*atomic_check)(struct msm_kms *kms, struct drm_atomic_commit *state);
+
+	/**
 	 * Prepare for atomic commit.  This is called after any previous
 	 * (async or otherwise) commit has completed.
 	 */
