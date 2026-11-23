@@ -9,6 +9,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/of.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_uapi.h>
@@ -126,8 +127,13 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	u64 scale_factor;
 	int vbp, vpw, vfp;
 
-	src_width = drm_rect_width(&pipe_cfg->src_rect);
-	src_height = drm_rect_height(&pipe_cfg->src_rect);
+	if (pipe_cfg->qseed3_v11_valid) {
+		src_width = drm_rect_width(&pipe_cfg->src_ext_rect);
+		src_height = drm_rect_height(&pipe_cfg->src_ext_rect);
+	} else {
+		src_width = drm_rect_width(&pipe_cfg->src_rect);
+		src_height = drm_rect_height(&pipe_cfg->src_rect);
+	}
 	dst_height = drm_rect_height(&pipe_cfg->dst_rect);
 	fps = drm_mode_vrefresh(mode);
 	vbp = mode->vtotal - mode->vsync_end;
@@ -525,6 +531,57 @@ static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_sw_pipe *pipe,
 	return csc_ptr;
 }
 
+static void dpu_plane_setup_qseed3_v11(struct dpu_sw_pipe_cfg *pipe_cfg,
+				       struct dpu_hw_scaler3_cfg *scale_cfg,
+				       struct dpu_hw_pixel_ext *pixel_ext)
+{
+	const struct dpu_qseed3_axis *ax = &pipe_cfg->qseed3_v11[0];
+	const struct dpu_qseed3_axis *ay = &pipe_cfg->qseed3_v11[1];
+	const struct drm_rect *src = &pipe_cfg->src_rect;
+	const struct drm_rect *ext = &pipe_cfg->src_ext_rect;
+	int fetch_left, fetch_right, fetch_top, fetch_btm;
+	int i;
+
+	for (i = 0; i < DPU_MAX_PLANES; i++) {
+		scale_cfg->phase_step_x[i] = ax->phase_step;
+		scale_cfg->phase_step_y[i] = ay->phase_step;
+		scale_cfg->init_phase_x[i] = ax->init_phase;
+		scale_cfg->init_phase_y[i] = ay->init_phase;
+		scale_cfg->preload_x[i] = ax->preload;
+		scale_cfg->preload_y[i] = ay->preload;
+		scale_cfg->src_width[i] = ax->src_size;
+		scale_cfg->src_height[i] = ay->src_size;
+		scale_cfg->enable = 1;
+	}
+
+	fetch_left = src->x1 - ext->x1;
+	fetch_right = ext->x2 - src->x2;
+	fetch_top = src->y1 - ext->y1;
+	fetch_btm = ext->y2 - src->y2;
+
+	for (i = 0; i < DPU_MAX_PLANES; i++) {
+		pixel_ext->left_ftch[i] = fetch_left;
+		pixel_ext->right_ftch[i] = fetch_right;
+		pixel_ext->top_ftch[i] = fetch_top;
+		pixel_ext->btm_ftch[i] = fetch_btm;
+
+		pixel_ext->num_ext_pxls_left[i] = fetch_left;
+		pixel_ext->num_ext_pxls_right[i] = fetch_right;
+		pixel_ext->num_ext_pxls_top[i] = fetch_top;
+		pixel_ext->num_ext_pxls_btm[i] = fetch_btm;
+
+		pixel_ext->left_rpt[i] = 0;
+		pixel_ext->right_rpt[i] = 0;
+		pixel_ext->top_rpt[i] = 0;
+		pixel_ext->btm_rpt[i] = 0;
+
+		pixel_ext->roi_w[i] = drm_rect_width(src);
+		pixel_ext->roi_h[i] = drm_rect_height(src);
+	}
+
+	pixel_ext->enable_pxl_ext = 1;
+}
+
 static void _dpu_plane_setup_scaler(struct dpu_sw_pipe *pipe,
 		const struct msm_format *fmt, bool color_fill,
 		struct dpu_sw_pipe_cfg *pipe_cfg)
@@ -556,6 +613,9 @@ static void _dpu_plane_setup_scaler(struct dpu_sw_pipe *pipe,
 	_dpu_plane_setup_pixel_ext(&scaler3_cfg, &pixel_ext,
 			src_width, src_height, info->hsub, info->vsub);
 
+	if (!color_fill && pipe_cfg->qseed3_v11_valid)
+		dpu_plane_setup_qseed3_v11(pipe_cfg, &scaler3_cfg, &pixel_ext);
+
 	if (pipe_hw->ops.setup_pe)
 		pipe_hw->ops.setup_pe(pipe_hw,
 				&pixel_ext);
@@ -578,7 +638,7 @@ static void _dpu_plane_color_fill_pipe(struct dpu_plane_state *pstate,
 				       u32 fill_color,
 				       const struct msm_format *fmt)
 {
-	struct dpu_sw_pipe_cfg pipe_cfg;
+	struct dpu_sw_pipe_cfg pipe_cfg = {};
 
 	/* update sspp */
 	if (!pipe->sspp->ops.setup_solidfill)
@@ -720,6 +780,83 @@ static int dpu_plane_check_inline_rotation(struct dpu_plane *pdpu,
 	return 0;
 }
 
+static int dpu_plane_check_qseed3_v11(struct dpu_sw_pipe *pipe,
+		struct dpu_sw_pipe_cfg *cfg,
+		struct drm_plane_state *state,
+		const struct msm_format *fmt)
+{
+	const struct dpu_sspp_sub_blks *sblk = pipe->sspp->cap->sblk;
+	struct drm_rect full_src, post_src, full_dst, post_dst, ext;
+	int ret;
+
+	cfg->qseed3_v11_valid = false;
+
+	/* Catalog version 3.5 identifies QSEED V11. */
+	if (sblk->scaler_blk.version != 0x30005) {
+		/*
+		 * Elden (Y700 Gen4 TB322FC) stock library uses the
+		 * QSEED 3.4 native sampling path; allow only that board.
+		 */
+		if (sblk->scaler_blk.version != 0x30004 ||
+		    !of_machine_is_compatible("lenovo,elden"))
+			return 0;
+	}
+	if (MSM_FORMAT_IS_YUV(fmt))
+		return 0;
+	if (!drm_rotation_90_or_270(cfg->rotation))
+		return 0;
+
+	drm_rect_fp_to_int(&full_src, &state->src);
+	post_src = cfg->src_rect;
+	drm_rect_rotate(&full_src, state->fb->width, state->fb->height,
+			state->rotation);
+	drm_rect_rotate(&post_src, state->fb->width, state->fb->height,
+			state->rotation);
+
+	post_dst = cfg->dst_rect;
+	post_dst.x1 += cfg->mixer_x;
+	post_dst.x2 += cfg->mixer_x;
+	full_dst = state->dst;
+
+	ret = dpu_qseed3_v11_axis(drm_rect_width(&full_src), drm_rect_width(&full_dst),
+				  post_src.x1 - full_src.x1, drm_rect_width(&post_src),
+				  post_dst.x1 - full_dst.x1, drm_rect_width(&post_dst),
+				  5, 12, &cfg->qseed3_v11[0]);
+	if (ret)
+		return ret;
+
+	ret = dpu_qseed3_v11_axis(drm_rect_height(&full_src), drm_rect_height(&full_dst),
+				  post_src.y1 - full_src.y1, drm_rect_height(&post_src),
+				  post_dst.y1 - full_dst.y1, drm_rect_height(&post_dst),
+				  1, 4, &cfg->qseed3_v11[1]);
+	if (ret)
+		return ret;
+
+	ext = post_src;
+	ext.x1 -= cfg->qseed3_v11[0].fetch_before;
+	ext.x2 += cfg->qseed3_v11[0].fetch_after;
+	ext.y1 -= cfg->qseed3_v11[1].fetch_before;
+	ext.y2 += cfg->qseed3_v11[1].fetch_after;
+
+	drm_rect_rotate_inv(&ext, state->fb->width, state->fb->height,
+			    state->rotation);
+
+	if (drm_rect_height(&ext) > sblk->rotation_cfg->rot_maxheight)
+		return -ERANGE;
+
+	if (ext.x1 < 0 || ext.y1 < 0 ||
+	    ext.x2 > state->fb->width || ext.y2 > state->fb->height)
+		return -ERANGE;
+
+	if (drm_rect_width(&ext) <= 0 || drm_rect_height(&ext) <= 0)
+		return -ERANGE;
+
+	cfg->src_ext_rect = ext;
+	cfg->qseed3_v11_valid = true;
+
+	return 0;
+}
+
 static int dpu_plane_atomic_check_pipe(struct dpu_plane *pdpu,
 		struct dpu_sw_pipe *pipe,
 		struct dpu_sw_pipe_cfg *pipe_cfg,
@@ -802,6 +939,10 @@ static int dpu_plane_atomic_check_pipe(struct dpu_plane *pdpu,
 		if (ret)
 			return ret;
 	}
+
+	ret = dpu_plane_check_qseed3_v11(pipe, pipe_cfg, new_plane_state, fmt);
+	if (ret)
+		return ret;
 
 	/* max clk check */
 	if (_dpu_plane_calc_clk(mode, pipe_cfg) > kms->perf.max_core_clk_rate) {
@@ -919,6 +1060,8 @@ static int dpu_plane_split(struct drm_plane *plane,
 
 		pipe_cfg = &pstate->pipe_cfg[cfg_idx];
 		r_pipe_cfg = &pstate->pipe_cfg[cfg_idx + 1];
+		pipe_cfg->mixer_x = mixer_rect.x1;
+		pipe_cfg->qseed3_v11_valid = false;
 
 		drm_rect_fp_to_int(&pipe_cfg->src_rect, &new_plane_state->src);
 
