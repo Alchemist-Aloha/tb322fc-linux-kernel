@@ -19,6 +19,7 @@
 #include "dpu_trace.h"
 #include "dpu_crtc.h"
 #include "dpu_core_perf.h"
+#include "dpu_plane.h"
 
 /**
  * enum dpu_perf_mode - performance tuning mode
@@ -117,6 +118,29 @@ static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 	return to_dpu_kms(priv->kms);
 }
 
+static void dpu_core_perf_calc_atomic(const struct dpu_perf_cfg *cfg,
+		struct drm_crtc_state *state, struct dpu_core_perf_params *perf)
+{
+	const struct drm_display_mode *mode = &state->adjusted_mode;
+	const struct drm_plane_state *plane_state;
+	struct drm_plane *plane;
+	u64 bw, clk;
+	u64 mode_clk = (u64)mode->vtotal * mode->hdisplay *
+		drm_mode_vrefresh(mode);
+
+	perf->bw_ctl = 0;
+	drm_atomic_crtc_state_for_each_plane_state(plane, plane_state, state) {
+		dpu_plane_calc_perf(plane_state, mode, &bw, &clk);
+		perf->bw_ctl += bw;
+		mode_clk = max(mode_clk, clk);
+	}
+	if (cfg->bw_inefficiency_factor) {
+		perf->bw_ctl *= cfg->bw_inefficiency_factor;
+		do_div(perf->bw_ctl, 100);
+	}
+	perf->core_clk_rate = dpu_core_perf_adjusted_mode_clk(mode_clk, cfg);
+}
+
 static void _dpu_core_perf_calc_crtc(const struct dpu_core_perf *core_perf,
 				     struct drm_crtc *crtc,
 				     struct drm_crtc_state *state,
@@ -129,9 +153,14 @@ static void _dpu_core_perf_calc_crtc(const struct dpu_core_perf *core_perf,
 		return;
 	}
 
-	perf->bw_ctl = _dpu_core_perf_calc_bw(perf_cfg, state);
+	if (of_machine_is_compatible("lenovo,elden")) {
+		dpu_core_perf_calc_atomic(perf_cfg, state, perf);
+	} else {
+		perf->bw_ctl = _dpu_core_perf_calc_bw(perf_cfg, state);
+		perf->core_clk_rate = _dpu_core_perf_calc_clk(perf_cfg, crtc,
+							      state);
+	}
 	perf->max_per_pipe_ib = perf_cfg->min_dram_ib;
-	perf->core_clk_rate = _dpu_core_perf_calc_clk(perf_cfg, crtc, state);
 	DRM_DEBUG_ATOMIC(
 		"crtc=%d clk_rate=%llu core_ib=%u core_ab=%u\n",
 			crtc->base.id, perf->core_clk_rate,
@@ -160,6 +189,35 @@ static void dpu_core_perf_aggregate(struct drm_device *ddev,
 					 tmp_crtc->base.id,
 					 dpu_cstate->new_perf.bw_ctl);
 		}
+	}
+}
+
+/*
+ * Check pending active CRTC states while retaining committed state for CRTCs
+ * outside this transaction. Post-commit bus voting still uses the committed
+ * states through dpu_core_perf_aggregate().
+ */
+static void dpu_core_perf_aggregate_atomic(struct drm_crtc *crtc,
+		struct drm_crtc_state *state, struct dpu_core_perf_params *perf)
+{
+	enum dpu_crtc_client_type client_type = dpu_crtc_get_client_type(crtc);
+	struct drm_crtc *tmp_crtc;
+
+	drm_for_each_crtc(tmp_crtc, crtc->dev) {
+		struct drm_crtc_state *tmp_state;
+		struct dpu_crtc_state *dpu_cstate;
+
+		tmp_state = drm_atomic_get_new_crtc_state(state->state, tmp_crtc);
+		if (!tmp_state)
+			tmp_state = tmp_crtc->state;
+		if (!tmp_state->active ||
+		    client_type != dpu_crtc_get_client_type(tmp_crtc))
+			continue;
+
+		dpu_cstate = to_dpu_crtc_state(tmp_state);
+		perf->max_per_pipe_ib = max(perf->max_per_pipe_ib,
+					    dpu_cstate->new_perf.max_per_pipe_ib);
+		perf->bw_ctl += dpu_cstate->new_perf.bw_ctl;
 	}
 }
 
