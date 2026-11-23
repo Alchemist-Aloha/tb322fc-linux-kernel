@@ -82,6 +82,7 @@
 #define MDSS_MDP_OP_IGC_ROM_1              BIT(18)
 #define MDSS_MDP_OP_IGC_ROM_0              BIT(17)
 #define MDSS_MDP_OP_IGC_EN                 BIT(16)
+#define MDSS_MDP_OP_SPLIT_ORDER            BIT(4)
 #define MDSS_MDP_OP_FLIP_UD                BIT(14)
 #define MDSS_MDP_OP_FLIP_LR                BIT(13)
 #define MDSS_MDP_OP_BWC_EN                 BIT(0)
@@ -152,6 +153,29 @@ static void dpu_hw_sspp_setup_multirect(struct dpu_sw_pipe *pipe)
 		return;
 
 	dpu_hw_setup_multirect_impl(pipe, ctx, SSPP_MULTIRECT_OPMODE);
+}
+
+static void dpu_hw_sspp_setup_src_split_order(struct dpu_sw_pipe *pipe,
+					      bool enable)
+{
+	struct dpu_hw_sspp *ctx = pipe->sspp;
+	u32 opmode, op_mode_off;
+
+	if (!ctx)
+		return;
+
+	if (pipe->multirect_index == DPU_SSPP_RECT_SOLO ||
+	    pipe->multirect_index == DPU_SSPP_RECT_0)
+		op_mode_off = SSPP_SRC_OP_MODE;
+	else
+		op_mode_off = SSPP_SRC_OP_MODE_REC1;
+
+	opmode = DPU_REG_READ(&ctx->hw, op_mode_off);
+	if (enable)
+		opmode |= MDSS_MDP_OP_SPLIT_ORDER;
+	else
+		opmode &= ~MDSS_MDP_OP_SPLIT_ORDER;
+	DPU_REG_WRITE(&ctx->hw, op_mode_off, opmode);
 }
 
 void dpu_hw_setup_multirect_impl(struct dpu_sw_pipe *pipe,
@@ -649,6 +673,9 @@ static void _setup_layer_ops(struct dpu_hw_sspp *c,
 	if (test_bit(DPU_SSPP_SMART_DMA_V1, &c->cap->features) ||
 		test_bit(DPU_SSPP_SMART_DMA_V2, &c->cap->features))
 		c->ops.setup_multirect = dpu_hw_sspp_setup_multirect;
+
+	if (mdss_rev->core_major_ver == 12)
+		c->ops.setup_src_split_order = dpu_hw_sspp_setup_src_split_order;
 
 	if (test_bit(DPU_SSPP_SCALER_QSEED3_COMPATIBLE, &features))
 		c->ops.setup_scaler = dpu_hw_sspp_setup_scaler3;

@@ -147,6 +147,8 @@ struct dpu_hw_pixel_ext {
  *             such as decimation, flip etc to program this field
  * @dst_rect: destination ROI.
  * @rotation: simplified drm rotation hint
+ * @is_right_pipe: true when this configuration is the right half of a
+ *                 source split and must advertise split order to the SSPP
  * @mixer_x: global horizontal destination origin of the mixer this pipe
  *           drives. Used to translate the per-pipe dst_rect back to global
  *           destination coordinates when computing QSEED3 V11 axes.
@@ -163,6 +165,7 @@ struct dpu_sw_pipe_cfg {
 	struct drm_rect src_rect;
 	struct drm_rect dst_rect;
 	unsigned int rotation;
+	bool is_right_pipe;
 	int mixer_x;
 	bool qseed3_v11_valid;
 	struct dpu_qseed3_axis qseed3_v11[2];
@@ -251,6 +254,13 @@ struct dpu_hw_sspp_ops {
 	 */
 
 	void (*setup_multirect)(struct dpu_sw_pipe *pipe);
+
+	/**
+	 * @setup_src_split_order: configure left/right source split order
+	 * @pipe: Pointer to software pipe context
+	 * @enable: true for the right pipe in a source split pair
+	 */
+	void (*setup_src_split_order)(struct dpu_sw_pipe *pipe, bool enable);
 
 	/**
 	 * @setup_sharpening: setup sharpening

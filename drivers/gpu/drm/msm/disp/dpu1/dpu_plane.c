@@ -644,6 +644,9 @@ static void _dpu_plane_color_fill_pipe(struct dpu_plane_state *pstate,
 {
 	struct dpu_sw_pipe_cfg pipe_cfg = {};
 
+	if (pipe->sspp->ops.setup_src_split_order)
+		pipe->sspp->ops.setup_src_split_order(pipe, false);
+
 	/* update sspp */
 	if (!pipe->sspp->ops.setup_solidfill)
 		return;
@@ -1016,6 +1019,23 @@ static int dpu_plane_atomic_check_nosspp(struct drm_plane *plane,
 	return 0;
 }
 
+static void dpu_plane_set_src_split_order(struct dpu_sw_pipe_cfg *pipe_cfg,
+					  struct dpu_sw_pipe_cfg *peer_cfg)
+{
+	pipe_cfg->is_right_pipe = false;
+	peer_cfg->is_right_pipe = false;
+
+	if (pipe_cfg->dst_rect.y1 != peer_cfg->dst_rect.y1 ||
+	    drm_rect_height(&pipe_cfg->dst_rect) !=
+	    drm_rect_height(&peer_cfg->dst_rect))
+		return;
+
+	if (pipe_cfg->dst_rect.x2 == peer_cfg->dst_rect.x1)
+		peer_cfg->is_right_pipe = true;
+	else if (peer_cfg->dst_rect.x2 == pipe_cfg->dst_rect.x1)
+		pipe_cfg->is_right_pipe = true;
+}
+
 static int dpu_plane_split(struct drm_plane *plane,
 			   struct drm_plane_state *new_plane_state,
 			   const struct drm_crtc_state *crtc_state)
@@ -1064,6 +1084,7 @@ static int dpu_plane_split(struct drm_plane *plane,
 
 		pipe_cfg = &pstate->pipe_cfg[cfg_idx];
 		r_pipe_cfg = &pstate->pipe_cfg[cfg_idx + 1];
+		pipe_cfg->is_right_pipe = false;
 		pipe_cfg->mixer_x = mixer_rect.x1;
 		pipe_cfg->qseed3_v11_valid = false;
 
@@ -1113,6 +1134,7 @@ static int dpu_plane_split(struct drm_plane *plane,
 			pipe_cfg->dst_rect.x2 = (pipe_cfg->dst_rect.x1 + pipe_cfg->dst_rect.x2) >> 1;
 			r_pipe_cfg->src_rect.x1 = pipe_cfg->src_rect.x2;
 			r_pipe_cfg->dst_rect.x1 = pipe_cfg->dst_rect.x2;
+			dpu_plane_set_src_split_order(pipe_cfg, r_pipe_cfg);
 			DPU_DEBUG_PLANE(pdpu, "Split wide plane into:"
 					DRM_RECT_FMT " and " DRM_RECT_FMT "\n",
 					DRM_RECT_ARG(&pipe_cfg->src_rect),
@@ -1438,6 +1460,18 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 
 	for (i = 0; i < STAGES_PER_PLANE; i++) {
 		if (prev_adjacent_pstate[i] &&
+		    dpu_plane_get_single_pipe_in_stage(pstate, &pipe, &pipe_cfg, i)) {
+			struct dpu_sw_pipe *prev_pipe;
+			struct dpu_sw_pipe_cfg *prev_pipe_cfg;
+
+			if (dpu_plane_get_single_pipe_in_stage(prev_adjacent_pstate[i],
+							       &prev_pipe,
+							       &prev_pipe_cfg, i))
+				dpu_plane_set_src_split_order(pipe_cfg,
+							      prev_pipe_cfg);
+		}
+
+		if (prev_adjacent_pstate[i] &&
 		    dpu_plane_try_multirect_shared(pstate, prev_adjacent_pstate[i], fmt,
 						   dpu_kms->catalog->caps->max_linewidth,
 						   i))
@@ -1642,6 +1676,10 @@ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
 				pipe_cfg);
 	}
 
+	if (pipe->sspp->ops.setup_src_split_order)
+		pipe->sspp->ops.setup_src_split_order(pipe,
+				pipe_cfg->is_right_pipe);
+
 	_dpu_plane_setup_scaler(pipe, fmt, false, pipe_cfg);
 
 	if (pipe->sspp->ops.setup_multirect)
@@ -1749,6 +1787,9 @@ static void _dpu_plane_atomic_disable(struct drm_plane *plane)
 
 		trace_dpu_plane_disable(DRMID(plane), false,
 					pstate->pipe[i].multirect_mode);
+
+		if (pipe->sspp->ops.setup_src_split_order)
+			pipe->sspp->ops.setup_src_split_order(pipe, false);
 
 		if (i % PIPES_PER_STAGE == 0)
 			continue;
