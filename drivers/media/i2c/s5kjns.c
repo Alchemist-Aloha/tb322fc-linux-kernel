@@ -34,6 +34,10 @@ struct s5kjns {
 	struct clk *xclk;
 	struct gpio_desc *reset;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(s5kjns_supply_names)];
+	/* Only references whose ownership is still known are tracked here. */
+	unsigned long supplies_enabled;
+	bool clock_enabled;
+	int power_error;
 	bool streaming;
 };
 
@@ -384,53 +388,93 @@ static const struct cci_reg_sequence s5kjns_4080x3072_regs[] = {
 	{ CCI_REG16(0x6226), 0x0000 },
 };
 
-static int s5kjns_power_on(struct device *dev)
+static void s5kjns_assert_reset(struct s5kjns *sensor)
 {
-	struct s5kjns *sensor = to_s5kjns(dev_get_drvdata(dev));
+	int ret;
+
+	ret = gpiod_set_value_cansleep(sensor->reset, 1);
+	if (ret) {
+		if (!sensor->power_error)
+			sensor->power_error = ret;
+		dev_err(sensor->sd.dev, "Failed to assert reset: %d; reboot required\n", ret);
+	}
+}
+
+static int s5kjns_disable_supplies(struct s5kjns *sensor)
+{
+	struct device *dev = sensor->sd.dev;
 	int i, ret;
 
-	gpiod_set_value_cansleep(sensor->reset, 1);
-	fsleep(1000);
-	for (i = 0; i < ARRAY_SIZE(sensor->supplies); i++) {
-		ret = regulator_enable(sensor->supplies[i].consumer);
-		if (ret)
-			goto disable_supplies;
+	for (i = ARRAY_SIZE(sensor->supplies) - 1; i >= 0; i--) {
+		if (!(sensor->supplies_enabled & BIT(i)))
+			continue;
+		/*
+		 * A disable error can occur after the consumer reference was
+		 * dropped (for example, while disabling a parent supply).
+		 * Its ownership is then unknown: never retry or re-enable it.
+		 */
+		sensor->supplies_enabled &= ~BIT(i);
+		ret = regulator_disable(sensor->supplies[i].consumer);
+		if (ret) {
+			if (!sensor->power_error)
+				sensor->power_error = ret;
+			dev_err(dev, "Failed to disable %s: %d; reboot required\n",
+				sensor->supplies[i].supply, ret);
+		}
 		fsleep(1000);
 	}
 
-	gpiod_set_value_cansleep(sensor->reset, 0);
-	fsleep(1000);
-	ret = clk_prepare_enable(sensor->xclk);
-	if (ret) {
-		gpiod_set_value_cansleep(sensor->reset, 1);
-		fsleep(1000);
-		goto disable_supplies;
-	}
-	fsleep(15000);
-	return 0;
-
-disable_supplies:
-	while (i--) {
-		regulator_disable(sensor->supplies[i].consumer);
-		fsleep(1000);
-	}
-	return ret;
+	return sensor->power_error;
 }
 
 static int s5kjns_power_off(struct device *dev)
 {
 	struct s5kjns *sensor = to_s5kjns(dev_get_drvdata(dev));
-	int i;
 
-	clk_disable_unprepare(sensor->xclk);
-	fsleep(10000);
-	gpiod_set_value_cansleep(sensor->reset, 1);
+	if (sensor->clock_enabled) {
+		clk_disable_unprepare(sensor->xclk);
+		sensor->clock_enabled = false;
+		fsleep(10000);
+	}
+	s5kjns_assert_reset(sensor);
 	fsleep(1000);
-	for (i = ARRAY_SIZE(sensor->supplies) - 1; i >= 0; i--) {
-		regulator_disable(sensor->supplies[i].consumer);
+	return s5kjns_disable_supplies(sensor);
+}
+
+static int s5kjns_power_on(struct device *dev)
+{
+	struct s5kjns *sensor = to_s5kjns(dev_get_drvdata(dev));
+	int i, ret;
+
+	if (sensor->power_error)
+		return sensor->power_error;
+	ret = gpiod_set_value_cansleep(sensor->reset, 1);
+	if (ret)
+		return ret;
+	fsleep(1000);
+	for (i = 0; i < ARRAY_SIZE(sensor->supplies); i++) {
+		ret = regulator_enable(sensor->supplies[i].consumer);
+		if (ret)
+			goto power_off;
+		sensor->supplies_enabled |= BIT(i);
 		fsleep(1000);
 	}
+
+	ret = gpiod_set_value_cansleep(sensor->reset, 0);
+	if (ret)
+		goto power_off;
+	fsleep(1000);
+	ret = clk_prepare_enable(sensor->xclk);
+	if (ret)
+		goto power_off;
+	sensor->clock_enabled = true;
+	fsleep(15000);
 	return 0;
+
+power_off:
+	/* power_off logs and latches cleanup errors; preserve the first error. */
+	s5kjns_power_off(dev);
+	return ret;
 }
 
 static int s5kjns_set_ctrl(struct v4l2_ctrl *ctrl)
@@ -454,6 +498,8 @@ static int s5kjns_set_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 	}
 
+	if (sensor->power_error)
+		return sensor->power_error;
 	ret = pm_runtime_get_if_in_use(dev);
 	if (ret <= 0)
 		return ret;
@@ -609,16 +655,30 @@ static int s5kjns_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct s5kjns *sensor = to_s5kjns(sd);
 	struct v4l2_subdev_state *state;
-	int ret = 0;
+	int ret = 0, power_ret;
 
 	state = v4l2_subdev_lock_and_get_active_state(sd);
-	if (sensor->streaming == !!enable)
+	if (enable && sensor->power_error) {
+		ret = sensor->power_error;
 		goto unlock;
+	}
+	if (sensor->streaming == !!enable) {
+		ret = sensor->power_error;
+		goto unlock;
+	}
 	if (!enable) {
 		ret = cci_write(sensor->regmap, CCI_REG8(0x0100), 0, NULL);
 		sensor->streaming = false;
-		/* Reset and remove power even if the stream-off write failed. */
-		pm_runtime_put_sync(sd->dev);
+		/* Release this stream's PM reference even if either step fails. */
+		if (ret)
+			s5kjns_assert_reset(sensor);
+		power_ret = pm_runtime_put_sync(sd->dev);
+		if (power_ret < 0) {
+			dev_err(sd->dev, "Failed to power off after stream stop: %d\n",
+				power_ret);
+			if (!ret)
+				ret = power_ret;
+		}
 		goto unlock;
 	}
 
@@ -639,10 +699,15 @@ static int s5kjns_s_stream(struct v4l2_subdev *sd, int enable)
 	cci_write(sensor->regmap, CCI_REG16(0x6028), 0x4000, &ret);
 	cci_write(sensor->regmap, CCI_REG16(0x0100), 0x0100, &ret);
 power_off:
-	if (ret)
-		pm_runtime_put_sync(sd->dev);
-	else
+	if (ret) {
+		s5kjns_assert_reset(sensor);
+		power_ret = pm_runtime_put_sync(sd->dev);
+		if (power_ret < 0)
+			dev_err(sd->dev, "Failed to power off after stream-start error: %d\n",
+				power_ret);
+	} else {
 		sensor->streaming = true;
+	}
 unlock:
 	v4l2_subdev_unlock_state(state);
 	return ret;
@@ -702,7 +767,7 @@ static int s5kjns_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct s5kjns *sensor;
 	u64 id;
-	int ret, i;
+	int ret, power_ret, i;
 
 	ret = s5kjns_check_endpoint(dev);
 	if (ret)
@@ -737,9 +802,11 @@ static int s5kjns_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to power sensor\n");
 	ret = cci_read(sensor->regmap, CCI_REG16(0x0000), &id, NULL);
-	s5kjns_power_off(dev);
+	power_ret = s5kjns_power_off(dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to read sensor ID\n");
+	if (power_ret)
+		return dev_err_probe(dev, power_ret, "Failed to power off after sensor ID check\n");
 	if (id != 0x38ee)
 		return dev_err_probe(dev, -ENODEV, "Unexpected sensor ID: %#llx\n", id);
 
@@ -754,7 +821,9 @@ static int s5kjns_probe(struct i2c_client *client)
 	if (ret)
 		goto clean_entity;
 
-	pm_runtime_set_suspended(dev);
+	ret = pm_runtime_set_suspended(dev);
+	if (ret)
+		goto clean_subdev;
 	pm_runtime_enable(dev);
 	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
 	if (ret)
@@ -763,6 +832,7 @@ static int s5kjns_probe(struct i2c_client *client)
 
 disable_pm:
 	pm_runtime_disable(dev);
+clean_subdev:
 	v4l2_subdev_cleanup(&sensor->sd);
 clean_entity:
 	media_entity_cleanup(&sensor->sd.entity);
@@ -778,9 +848,9 @@ static void s5kjns_remove(struct i2c_client *client)
 
 	v4l2_async_unregister_subdev(sd);
 	pm_runtime_disable(sd->dev);
-	if (!pm_runtime_status_suspended(sd->dev))
-		s5kjns_power_off(sd->dev);
-	pm_runtime_set_suspended(sd->dev);
+	/* Also cover residual resources from a failed runtime resume. */
+	if (!s5kjns_power_off(sd->dev))
+		pm_runtime_set_suspended(sd->dev);
 	v4l2_subdev_cleanup(sd);
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(&sensor->ctrls);
@@ -794,7 +864,12 @@ static int s5kjns_suspend(struct device *dev)
 	int ret;
 
 	state = v4l2_subdev_lock_and_get_active_state(sd);
-	ret = sensor->streaming ? -EBUSY : pm_runtime_force_suspend(dev);
+	if (sensor->streaming)
+		ret = -EBUSY;
+	else if (sensor->power_error)
+		ret = sensor->power_error;
+	else
+		ret = pm_runtime_force_suspend(dev);
 	v4l2_subdev_unlock_state(state);
 	return ret;
 }

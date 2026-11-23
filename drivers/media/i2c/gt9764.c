@@ -23,6 +23,9 @@ struct gt9764 {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *focus;
 	struct regulator_bulk_data supplies[2];
+	/* A disable error makes that reference's ownership unknowable. */
+	unsigned long supplies_enabled;
+	int power_error;
 	u32 aac_mode;
 	u32 aac_timing;
 	u32 settling_time;
@@ -48,12 +51,24 @@ static int gt9764_set_position(struct gt9764 *lens, u16 position)
 static int gt9764_power_off(struct device *dev)
 {
 	struct gt9764 *lens = to_gt9764(dev_get_drvdata(dev));
-	int ret;
+	int i, ret;
 
-	ret = regulator_bulk_disable(ARRAY_SIZE(lens->supplies), lens->supplies);
+	for (i = ARRAY_SIZE(lens->supplies) - 1; i >= 0; i--) {
+		if (!(lens->supplies_enabled & BIT(i)))
+			continue;
+		/* Never retry an unknown reference or hide a rollback error. */
+		lens->supplies_enabled &= ~BIT(i);
+		ret = regulator_disable(lens->supplies[i].consumer);
+		if (ret) {
+			if (!lens->power_error)
+				lens->power_error = ret;
+			dev_err(dev, "Failed to disable %s: %d; reboot required\n",
+				lens->supplies[i].supply, ret);
+		}
+	}
 	/* AN971 requires at least 100 ms off before the next power-up. */
 	fsleep(100000);
-	return ret;
+	return lens->power_error;
 }
 
 static int gt9764_power_on(struct device *dev)
@@ -73,14 +88,16 @@ static int gt9764_power_on(struct device *dev)
 	unsigned int i;
 	int ret;
 
+	if (lens->power_error)
+		return lens->power_error;
 	ret = regulator_enable(lens->supplies[0].consumer);
 	if (ret)
 		return ret;
+	lens->supplies_enabled |= BIT(0);
 	ret = regulator_enable(lens->supplies[1].consumer);
-	if (ret) {
-		regulator_disable(lens->supplies[0].consumer);
-		return ret;
-	}
+	if (ret)
+		goto power_off;
+	lens->supplies_enabled |= BIT(1);
 	fsleep(10000);
 
 	for (i = 0; i < ARRAY_SIZE(init); i++) {
@@ -98,6 +115,7 @@ static int gt9764_power_on(struct device *dev)
 		return 0;
 
 power_off:
+	/* The cleanup logs/latches its own errors; preserve the startup error. */
 	gt9764_power_off(dev);
 	return ret;
 }
@@ -109,6 +127,8 @@ static int gt9764_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
 		return -EINVAL;
+	if (lens->power_error)
+		return lens->power_error;
 	ret = pm_runtime_get_if_in_use(lens->sd.dev);
 	if (ret <= 0)
 		return ret;
@@ -128,7 +148,7 @@ static int gt9764_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	int ret;
 
 	mutex_lock(lens->ctrls.lock);
-	ret = pm_runtime_resume_and_get(sd->dev);
+	ret = lens->power_error ?: pm_runtime_resume_and_get(sd->dev);
 	mutex_unlock(lens->ctrls.lock);
 	return ret;
 }
@@ -199,7 +219,11 @@ static int gt9764_probe(struct i2c_client *client)
 	if (ret)
 		goto free_ctrls;
 
-	pm_runtime_set_suspended(dev);
+	ret = pm_runtime_set_suspended(dev);
+	if (ret) {
+		media_entity_cleanup(&lens->sd.entity);
+		goto free_ctrls;
+	}
 	pm_runtime_enable(dev);
 	ret = v4l2_async_register_subdev(&lens->sd);
 	if (ret) {
@@ -221,15 +245,25 @@ static void gt9764_remove(struct i2c_client *client)
 
 	v4l2_async_unregister_subdev(sd);
 	pm_runtime_disable(sd->dev);
-	if (!pm_runtime_status_suspended(sd->dev))
-		gt9764_power_off(sd->dev);
-	pm_runtime_set_suspended(sd->dev);
+	if (!gt9764_power_off(sd->dev))
+		pm_runtime_set_suspended(sd->dev);
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(&lens->ctrls);
 }
 
+static int gt9764_suspend(struct device *dev)
+{
+	struct gt9764 *lens = to_gt9764(dev_get_drvdata(dev));
+	int ret;
+
+	mutex_lock(lens->ctrls.lock);
+	ret = lens->power_error ?: pm_runtime_force_suspend(dev);
+	mutex_unlock(lens->ctrls.lock);
+	return ret;
+}
+
 static const struct dev_pm_ops gt9764_pm_ops = {
-	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	SYSTEM_SLEEP_PM_OPS(gt9764_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(gt9764_power_off, gt9764_power_on, NULL)
 };
 
