@@ -823,10 +823,24 @@ static void soc_resume_init(struct snd_soc_card *card)
 	/* deferred resume work */
 	INIT_WORK(&card->deferred_resume_work, soc_resume_deferred);
 }
+
+/*
+ * The deferred resume work walks the card's components and calls their
+ * resume callbacks, which may wait on firmware (an AudioReach graph open
+ * waits for the DSP).  A component can be unregistered meanwhile, e.g. when
+ * the DSP that hosts it restarts, so wait for the work before the card
+ * loses its components.  Only valid on a card that was bound, as the work
+ * is initialised at bind time.
+ */
+static void soc_resume_flush(struct snd_soc_card *card)
+{
+	flush_work(&card->deferred_resume_work);
+}
 #else
 #define snd_soc_suspend NULL
 #define snd_soc_resume NULL
 static inline void soc_resume_init(struct snd_soc_card *card) { }
+static inline void soc_resume_flush(struct snd_soc_card *card) { }
 #endif
 
 static struct device_node
@@ -1997,6 +2011,9 @@ static void snd_soc_unbind_card(struct snd_soc_card *card)
 	if (snd_soc_card_is_instantiated(card)) {
 		card->instantiated = false;
 
+		/* snd_soc_resume() no longer queues the work once this is clear */
+		soc_resume_flush(card);
+
 		snd_soc_remove_device_links(card);
 
 		soc_cleanup_card_resources(card);
@@ -2694,6 +2711,10 @@ static void snd_soc_del_component_unlocked(struct snd_soc_component *component)
 {
 	struct snd_soc_card *card = component->card;
 	bool instantiated;
+
+	/* a running resume may still use this component's DAIs */
+	if (card && snd_soc_card_is_instantiated(card))
+		soc_resume_flush(card);
 
 	snd_soc_unregister_dais(component);
 
