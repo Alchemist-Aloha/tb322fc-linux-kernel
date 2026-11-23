@@ -2665,6 +2665,12 @@ static void destroy_regulator(struct regulator *regulator)
 	regulator_lock(rdev);
 	list_del(&regulator->list);
 
+	if (regulator->disable_error) {
+		rdev->disable_failures--;
+		rdev->disable_state_lost = true;
+		rdev_err(rdev, "consumer removed after a failed disable: %pe\n",
+			 ERR_PTR(regulator->disable_error));
+	}
 	rdev->open_count--;
 	rdev->exclusive = 0;
 	regulator_unlock(rdev);
@@ -3142,6 +3148,21 @@ static int _regulator_handle_consumer_disable(struct regulator *regulator)
 	return 0;
 }
 
+static int regulator_check_disable_fault(struct regulator *regulator)
+{
+	struct regulator_dev *rdev = regulator->rdev;
+	int ret;
+
+	if (regulator->disable_error || rdev->disable_state_lost)
+		return -ENOTRECOVERABLE;
+	if (!rdev->disable_failures)
+		return 0;
+	if (rdev->ena_pin || !rdev->desc->ops->is_enabled)
+		return -EAGAIN;
+	ret = _regulator_is_enabled(rdev);
+	return ret > 0 ? 0 : ret ?: -EAGAIN;
+}
+
 /* locks held by regulator_enable() */
 static int _regulator_enable(struct regulator *regulator)
 {
@@ -3149,6 +3170,10 @@ static int _regulator_enable(struct regulator *regulator)
 	int ret;
 
 	lockdep_assert_held_once(&rdev->mutex.base);
+
+	ret = regulator_check_disable_fault(regulator);
+	if (ret)
+		return ret;
 
 	if (rdev->use_count == 0 && rdev->supply) {
 		ret = _regulator_enable(rdev->supply);
@@ -3346,6 +3371,46 @@ int regulator_disable(struct regulator *regulator)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(regulator_disable);
+
+/**
+ * regulator_disable_with_status - Disable and report consumption of one vote
+ * @regulator: regulator source
+ * @released: whether this call dropped the consumer's enable reference
+ *
+ * A parent-supply or voltage adjustment failure can be reported after the
+ * consumer reference was dropped. Use @released to determine whether another
+ * disable is needed, regardless of the return value.
+ * Retry a retained reference with this API. A failed handle cannot enable
+ * again until its retry succeeds. Other consumers may enable if the rail is
+ * confirmed on. Errors after reference release, or an unresolved error when
+ * the handle is put, block enables until provider reinitialization because
+ * supply or use-count accounting can no longer be repaired by the caller.
+ *
+ * Return: 0 on success or a negative error number on failure.
+ */
+int regulator_disable_with_status(struct regulator *regulator, bool *released)
+{
+	struct regulator_dev *rdev = regulator->rdev;
+	struct ww_acquire_ctx ww_ctx;
+	unsigned int enable_count;
+	int ret;
+
+	regulator_lock_dependent(rdev, &ww_ctx);
+	enable_count = regulator->enable_count;
+	ret = _regulator_disable(regulator);
+	*released = regulator->enable_count < enable_count;
+	if (ret && *released)
+		rdev->disable_state_lost = true;
+	if (ret && !regulator->disable_error)
+		rdev->disable_failures++;
+	else if (!ret && regulator->disable_error)
+		rdev->disable_failures--;
+	regulator->disable_error = ret;
+	regulator_unlock_dependent(rdev, &ww_ctx);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(regulator_disable_with_status);
 
 /* locks held by regulator_force_disable() */
 static int _regulator_force_disable(struct regulator_dev *rdev)

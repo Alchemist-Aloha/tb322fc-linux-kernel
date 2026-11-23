@@ -627,6 +627,8 @@ struct regulator_dev {
 	u32 use_count;
 	u32 open_count;
 	u32 bypass_count;
+	unsigned int disable_failures;
+	bool disable_state_lost;
 
 	/* lists we belong to */
 	struct list_head list; /* list of all regulators */
