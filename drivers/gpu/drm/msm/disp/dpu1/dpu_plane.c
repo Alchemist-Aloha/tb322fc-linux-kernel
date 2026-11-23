@@ -117,7 +117,7 @@ static struct dpu_kms *_dpu_plane_get_kms(struct drm_plane *plane)
 static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	const struct msm_format *fmt,
 	const struct drm_display_mode *mode,
-	struct dpu_sw_pipe_cfg *pipe_cfg)
+	const struct dpu_sw_pipe_cfg *pipe_cfg)
 {
 	int src_width, src_height, dst_height, fps;
 	u64 plane_pixel_rate, plane_bit_rate;
@@ -126,6 +126,8 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	u32 hw_latency_lines;
 	u64 scale_factor;
 	int vbp, vpw, vfp;
+	bool rotated = of_machine_is_compatible("lenovo,elden") &&
+		drm_rotation_90_or_270(pipe_cfg->rotation);
 
 	if (pipe_cfg->qseed3_v11_valid) {
 		src_width = drm_rect_width(&pipe_cfg->src_ext_rect);
@@ -135,6 +137,13 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 		src_height = drm_rect_height(&pipe_cfg->src_rect);
 	}
 	dst_height = drm_rect_height(&pipe_cfg->dst_rect);
+	/* Destination scan lines are post-rotation. */
+	if (rotated) {
+		int tmp = src_width;
+
+		src_width = src_height;
+		src_height = tmp;
+	}
 	fps = drm_mode_vrefresh(mode);
 	vbp = mode->vtotal - mode->vsync_end;
 	vpw = mode->vsync_end - mode->vsync_start;
@@ -143,10 +152,14 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	scale_factor = src_height > dst_height ?
 		mult_frac(src_height, 1, dst_height) : 1;
 
-	plane_pixel_rate = src_width * mode->vtotal * fps;
+	plane_pixel_rate = (u64)src_width * mode->vtotal * fps;
 	plane_bit_rate = plane_pixel_rate * fmt->bpp;
 
-	plane_bw = plane_bit_rate * scale_factor;
+	/* Do not round a rotated downscale ratio down before multiplying. */
+	if (rotated && src_height > dst_height)
+		plane_bw = mult_frac(plane_bit_rate, src_height, dst_height);
+	else
+		plane_bw = plane_bit_rate * scale_factor;
 
 	plane_prefill_bw = plane_bw * hw_latency_lines;
 
@@ -169,7 +182,7 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
  * Clock equation: dst_w * v_total * fps * (src_h / dst_h)
  */
 static u64 _dpu_plane_calc_clk(const struct drm_display_mode *mode,
-		struct dpu_sw_pipe_cfg *pipe_cfg)
+		const struct dpu_sw_pipe_cfg *pipe_cfg)
 {
 	int dst_width, src_height, dst_height, fps;
 	u64 plane_clk;
@@ -188,6 +201,35 @@ static u64 _dpu_plane_calc_clk(const struct drm_display_mode *mode,
 	}
 
 	return plane_clk;
+}
+
+/*
+ * Evaluate candidate geometry without modifying a plane state. A CRTC-only
+ * refresh update can carry committed plane states, while the cached fields
+ * were populated by the previous atomic_update.
+ */
+void dpu_plane_calc_perf(const struct drm_plane_state *state,
+		const struct drm_display_mode *mode, u64 *bw, u64 *clk)
+{
+	const struct dpu_plane_state *pstate = to_dpu_plane_state(state);
+	const struct dpu_plane *pdpu = to_dpu_plane(state->plane);
+	const struct msm_format *fmt;
+	int i;
+
+	*bw = 0;
+	*clk = 0;
+	if (!state->visible || !state->fb)
+		return;
+
+	fmt = msm_framebuffer_format(state->fb);
+	for (i = 0; i < PIPES_PER_PLANE; i++) {
+		const struct dpu_sw_pipe_cfg *cfg = &pstate->pipe_cfg[i];
+
+		if (!drm_rect_width(&cfg->src_rect))
+			continue;
+		*bw += _dpu_plane_calc_bw(pdpu->catalog, fmt, mode, cfg);
+		*clk = max(*clk, _dpu_plane_calc_clk(mode, cfg));
+	}
 }
 
 /**
