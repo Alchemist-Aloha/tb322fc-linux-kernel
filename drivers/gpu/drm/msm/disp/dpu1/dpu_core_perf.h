@@ -70,6 +70,10 @@ int dpu_core_perf_init(struct dpu_core_perf *perf,
 		unsigned long max_core_clk_rate);
 
 struct dpu_kms;
+struct drm_atomic_commit;
+
+int dpu_core_perf_atomic_check(struct dpu_kms *kms,
+		struct drm_atomic_commit *state);
 
 int dpu_core_perf_debugfs_init(struct dpu_kms *dpu_kms, struct dentry *parent);
 
