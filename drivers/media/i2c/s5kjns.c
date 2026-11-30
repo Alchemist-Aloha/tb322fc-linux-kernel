@@ -570,6 +570,7 @@ static int s5kjns_init_controls(struct s5kjns *sensor)
 }
 
 static int s5kjns_set_fmt(struct v4l2_subdev *sd,
+			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *format)
 {
@@ -599,7 +600,7 @@ static int s5kjns_init_state(struct v4l2_subdev *sd,
 {
 	struct v4l2_subdev_format format = { .which = V4L2_SUBDEV_FORMAT_TRY };
 
-	return s5kjns_set_fmt(sd, state, &format);
+	return s5kjns_set_fmt(sd, NULL, state, &format);
 }
 
 static int s5kjns_enum_code(struct v4l2_subdev *sd,
@@ -626,6 +627,7 @@ static int s5kjns_enum_size(struct v4l2_subdev *sd,
 }
 
 static int s5kjns_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
