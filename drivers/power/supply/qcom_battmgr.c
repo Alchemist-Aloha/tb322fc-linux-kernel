@@ -1670,14 +1670,12 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		case USB_CURR_MAX:
 			battmgr->usb.current_max = le32_to_cpu(resp->intval.value);
 			break;
-		case USB_ADAP_TYPE:
-			battmgr->usb.adapter_type = le32_to_cpu(resp->intval.value);
-			break;
 		case USB_INPUT_CURR_LIMIT:
 			battmgr->usb.current_limit = le32_to_cpu(resp->intval.value);
 			break;
 		case USB_ADAP_TYPE:
-			battmgr->usb.usb_type = le32_to_cpu(resp->intval.value);
+			battmgr->usb.adapter_type = le32_to_cpu(resp->intval.value);
+			battmgr->usb.usb_type = battmgr->usb.adapter_type;
 			break;
 		default:
 			dev_warn(battmgr->dev, "unknown property %#x\n", property);
