@@ -304,6 +304,7 @@ bool msm_dsi_is_master_dsi(struct msm_dsi *msm_dsi);
 bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi);
 struct drm_dsc_config *msm_dsi_get_dsc_config(struct msm_dsi *msm_dsi);
 const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi);
+void msm_dsi_set_avr(struct msm_dsi *msm_dsi, bool enable);
 #else
 static inline void __init msm_dsi_register(void)
 {
@@ -345,6 +346,9 @@ static inline struct drm_dsc_config *msm_dsi_get_dsc_config(struct msm_dsi *msm_
 static inline const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)
 {
 	return NULL;
+}
+static inline void msm_dsi_set_avr(struct msm_dsi *msm_dsi, bool enable)
+{
 }
 #endif
 
