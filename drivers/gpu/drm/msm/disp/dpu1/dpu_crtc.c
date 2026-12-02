@@ -317,6 +317,10 @@ static bool dpu_crtc_get_scanout_position(struct drm_crtc *crtc,
 		return true;
 	}
 
+	/* AVR stretches VFP past VTOTAL: report the frame as about to start */
+	if (line > vfp_end)
+		line = vfp_end;
+
 	if (line < vactive_start)
 		line -= vactive_start;
 	else if (line > vactive_end)

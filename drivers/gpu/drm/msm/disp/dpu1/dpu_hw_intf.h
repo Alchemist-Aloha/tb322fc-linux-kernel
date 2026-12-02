@@ -116,6 +116,11 @@ struct dpu_hw_intf_ops {
 
 	void (*program_intf_cmd_cfg)(struct dpu_hw_intf *intf,
 				     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg);
+
+	/* AVR (video mode adaptive refresh), DSI only */
+	void (*setup_avr)(struct dpu_hw_intf *intf, u32 fps, u32 min_fps);
+	void (*avr_enable)(struct dpu_hw_intf *intf, bool enable);
+	void (*avr_trigger)(struct dpu_hw_intf *intf);
 };
 
 struct dpu_hw_intf {

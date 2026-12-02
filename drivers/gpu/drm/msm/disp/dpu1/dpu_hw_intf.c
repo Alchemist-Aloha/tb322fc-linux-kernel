@@ -356,6 +356,34 @@ static u32 dpu_hw_intf_get_line_count(struct dpu_hw_intf *intf)
 	return DPU_REG_READ(c, INTF_LINE_COUNT);
 }
 
+/*
+ * AVR (adaptive variable refresh): with AVR_CONTROL set, the timing engine
+ * stretches VFP after each frame until avr_trigger() or until the frame is
+ * AVR_VTOTAL pixel clocks long. AVR_VTOTAL and AVR_MODE are double buffered
+ * and take effect with an INTF flush; AVR_CONTROL must not be set before
+ * that flush has landed, or the timing engine waits for a trigger forever.
+ */
+static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf, u32 fps, u32 min_fps)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+
+	if (min_fps && min_fps < fps)
+		/* the current frame length, scaled to the slowest allowed frame */
+		DPU_REG_WRITE(c, INTF_AVR_VTOTAL,
+			      mult_frac(DPU_REG_READ(c, INTF_VSYNC_PERIOD_F0), fps, min_fps));
+	DPU_REG_WRITE(c, INTF_AVR_MODE, 0);	/* continuous */
+}
+
+static void dpu_hw_intf_avr_enable(struct dpu_hw_intf *intf, bool enable)
+{
+	DPU_REG_WRITE(&intf->hw, INTF_AVR_CONTROL, enable ? BIT(0) : 0);
+}
+
+static void dpu_hw_intf_avr_trigger(struct dpu_hw_intf *intf)
+{
+	DPU_REG_WRITE(&intf->hw, INTF_AVR_TRIGGER, 1);
+}
+
 static u32 dpu_hw_intf_get_te_line_count(struct dpu_hw_intf *intf)
 {
 	struct dpu_hw_blk_reg_map *c = &intf->hw;
@@ -670,6 +698,9 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 		WARN_ON(!cfg->intr_tear_rd_ptr);
 
 		c->ops.enable_tearcheck = dpu_hw_intf_enable_te;
+		c->ops.setup_avr = dpu_hw_intf_setup_avr;
+		c->ops.avr_enable = dpu_hw_intf_avr_enable;
+		c->ops.avr_trigger = dpu_hw_intf_avr_trigger;
 		c->ops.disable_tearcheck = dpu_hw_intf_disable_te;
 		c->ops.connect_external_te = dpu_hw_intf_connect_external_te;
 		c->ops.get_te_line_count = dpu_hw_intf_get_te_line_count;
