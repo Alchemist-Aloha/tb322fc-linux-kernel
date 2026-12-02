@@ -336,17 +336,25 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	if (phys_enc->hw_intf->ops.setup_avr) {
 		/* not &mode: halving htotal for bonded DSI doubles its vrefresh */
 		u32 fps = drm_mode_vrefresh(&phys_enc->cached_mode);
-		u32 min_fps = dpu_encoder_get_vrr_min_fps(phys_enc->parent);
+		u32 min_fps, max_fps, frames = 0;
 
-		phys_enc->avr_min_fps = min_fps && min_fps < fps ? min_fps : 0;
+		/* VRR stretches the top mode of the panel's range, nothing else */
+		dpu_encoder_get_vrr_range(phys_enc->parent, &min_fps, &max_fps);
+		if (min_fps && fps == max_fps)
+			frames = fps / min_fps;
+		if (frames < 2)
+			frames = 0;
+
+		phys_enc->avr_min_fps = frames ? DIV_ROUND_UP(fps, frames) : 0;
 		phys_enc->avr_enabled = false;
 		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf, false);
 		/*
-		 * Stretch in whole frames (step = VTOTAL): a TDDI panel's touch
-		 * scan is paced by display frames, and the NT36536 touch
-		 * firmware locks up when frame lengths vary freely.
+		 * Stretch in whole frames, up to a whole number of them (step and
+		 * limit are multiples of VTOTAL): a TDDI panel's touch scan is
+		 * paced by display frames, and the NT36536 touch firmware locks
+		 * up when frame lengths vary freely.
 		 */
-		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf, fps, phys_enc->avr_min_fps,
+		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf, frames,
 						 phys_enc->cached_mode.vtotal);
 	}
 

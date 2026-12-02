@@ -337,18 +337,20 @@ int dpu_encoder_get_crc_values_cnt(const struct drm_encoder *drm_enc)
  * @drm_enc:    Pointer to previously created drm encoder structure
  */
 /**
- * dpu_encoder_get_vrr_min_fps - lowest refresh rate the connector allows
+ * dpu_encoder_get_vrr_range - refresh range the connector allows with VRR
  * @drm_enc: Pointer to drm encoder structure
- *
- * Return: the panel's minimum VRR rate, or 0 if it has no VRR range.
+ * @min_fps: lowest rate, 0 if the panel has no VRR range
+ * @max_fps: highest rate, the mode VRR stretches from
  */
-u32 dpu_encoder_get_vrr_min_fps(struct drm_encoder *drm_enc)
+void dpu_encoder_get_vrr_range(struct drm_encoder *drm_enc, u32 *min_fps, u32 *max_fps)
 {
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
 
+	*min_fps = *max_fps = 0;
 	if (!dpu_enc->connector)
-		return 0;
-	return dpu_enc->connector->display_info.monitor_range.min_vfreq;
+		return;
+	*min_fps = dpu_enc->connector->display_info.monitor_range.min_vfreq;
+	*max_fps = dpu_enc->connector->display_info.monitor_range.max_vfreq;
 }
 
 void dpu_encoder_setup_misr(const struct drm_encoder *drm_enc)
