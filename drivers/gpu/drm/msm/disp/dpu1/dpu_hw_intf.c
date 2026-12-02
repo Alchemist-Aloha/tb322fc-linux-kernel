@@ -363,7 +363,8 @@ static u32 dpu_hw_intf_get_line_count(struct dpu_hw_intf *intf)
  * and take effect with an INTF flush; AVR_CONTROL must not be set before
  * that flush has landed, or the timing engine waits for a trigger forever.
  */
-static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf, u32 fps, u32 min_fps)
+static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf, u32 fps, u32 min_fps,
+				  u32 step_lines)
 {
 	struct dpu_hw_blk_reg_map *c = &intf->hw;
 
@@ -371,7 +372,8 @@ static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf, u32 fps, u32 min_fps
 		/* the current frame length, scaled to the slowest allowed frame */
 		DPU_REG_WRITE(c, INTF_AVR_VTOTAL,
 			      mult_frac(DPU_REG_READ(c, INTF_VSYNC_PERIOD_F0), fps, min_fps));
-	DPU_REG_WRITE(c, INTF_AVR_MODE, 0);	/* continuous */
+	/* continuous; a stretched frame only ends on a multiple of step_lines */
+	DPU_REG_WRITE(c, INTF_AVR_MODE, step_lines << 16);
 }
 
 static void dpu_hw_intf_avr_enable(struct dpu_hw_intf *intf, bool enable)
