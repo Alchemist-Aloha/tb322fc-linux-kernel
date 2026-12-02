@@ -341,7 +341,13 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 		phys_enc->avr_min_fps = min_fps && min_fps < fps ? min_fps : 0;
 		phys_enc->avr_enabled = false;
 		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf, false);
-		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf, fps, phys_enc->avr_min_fps);
+		/*
+		 * Stretch in whole frames (step = VTOTAL): a TDDI panel's touch
+		 * scan is paced by display frames, and the NT36536 touch
+		 * firmware locks up when frame lengths vary freely.
+		 */
+		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf, fps, phys_enc->avr_min_fps,
+						 phys_enc->cached_mode.vtotal);
 	}
 
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
