@@ -80,6 +80,8 @@ int dpu_encoder_get_crc_values_cnt(const struct drm_encoder *drm_enc);
 
 void dpu_encoder_setup_misr(const struct drm_encoder *drm_encoder);
 
+u32 dpu_encoder_get_vrr_min_fps(struct drm_encoder *drm_enc);
+
 int dpu_encoder_get_crc(const struct drm_encoder *drm_enc, u32 *crcs, int pos);
 
 bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc);

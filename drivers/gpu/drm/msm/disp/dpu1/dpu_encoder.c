@@ -336,6 +336,21 @@ int dpu_encoder_get_crc_values_cnt(const struct drm_encoder *drm_enc)
  * dpu_encoder_setup_misr - enable misr calculations
  * @drm_enc:    Pointer to previously created drm encoder structure
  */
+/**
+ * dpu_encoder_get_vrr_min_fps - lowest refresh rate the connector allows
+ * @drm_enc: Pointer to drm encoder structure
+ *
+ * Return: the panel's minimum VRR rate, or 0 if it has no VRR range.
+ */
+u32 dpu_encoder_get_vrr_min_fps(struct drm_encoder *drm_enc)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	if (!dpu_enc->connector)
+		return 0;
+	return dpu_enc->connector->display_info.monitor_range.min_vfreq;
+}
+
 void dpu_encoder_setup_misr(const struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;
@@ -2222,10 +2237,14 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;
 	unsigned long timeout_ms;
+	int fps;
 
 	dpu_enc = to_dpu_encoder_virt(drm_enc);
-	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 /
-			drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	fps = drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	/* with AVR a frame may last as long as one at the minimum rate */
+	if (dpu_enc->cur_master && dpu_enc->cur_master->avr_enabled)
+		fps = dpu_enc->cur_master->avr_min_fps;
+	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 / fps;
 
 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
 	mod_timer(&dpu_enc->frame_done_timer,
