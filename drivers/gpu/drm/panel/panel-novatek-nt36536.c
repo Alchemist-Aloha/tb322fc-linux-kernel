@@ -195,14 +195,26 @@ static int novatek_get_modes(struct drm_panel *panel,
 
 	if (desc->vrr) {
 		struct drm_monitor_range_info *range = &connector->display_info.monitor_range;
+		const struct drm_display_mode *slow = &desc->modes[0];
 
-		range->min_vfreq = U16_MAX;
-		range->max_vfreq = 0;
+		/*
+		 * The VRR range is the slowest mode's timing group: the modes
+		 * that share its pixel clock and line length and differ only in
+		 * VFP. Other groups (165/144 Hz, 90 Hz) lose the DSI link when
+		 * their VFP is stretched.
+		 */
+		for (i = 1; i < desc->num_modes; i++)
+			if (drm_mode_vrefresh(&desc->modes[i]) < drm_mode_vrefresh(slow))
+				slow = &desc->modes[i];
+		range->min_vfreq = drm_mode_vrefresh(slow);
+		range->max_vfreq = range->min_vfreq;
 		for (i = 0; i < desc->num_modes; i++) {
-			u16 hz = drm_mode_vrefresh(&desc->modes[i]);
+			const struct drm_display_mode *m = &desc->modes[i];
 
-			range->min_vfreq = min(range->min_vfreq, hz);
-			range->max_vfreq = max(range->max_vfreq, hz);
+			if (m->clock == slow->clock && m->htotal == slow->htotal &&
+			    m->hdisplay == slow->hdisplay && m->vdisplay == slow->vdisplay)
+				range->max_vfreq = max_t(u16, range->max_vfreq,
+							 drm_mode_vrefresh(m));
 		}
 		/* no-op unless the DSI host attached the property (video mode) */
 		drm_connector_set_vrr_capable_property(connector, true);
