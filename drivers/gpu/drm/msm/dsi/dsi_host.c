@@ -924,6 +924,22 @@ static bool msm_dsi_host_version_geq(struct msm_dsi_host *msm_host,
 	       msm_host->cfg_hnd->minor >= minor);
 }
 
+/*
+ * AVR_SUPPORT_ENABLE (bit 29 of VID_CFG0, downstream DSI_VIDEO_MODE_CTRL):
+ * accept a video stream whose VFP the INTF stretches (adaptive refresh).
+ */
+void msm_dsi_host_set_avr(struct mipi_dsi_host *host, bool enable)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	u32 data = dsi_read(msm_host, REG_DSI_VID_CFG0);
+
+	if (enable)
+		data |= BIT(29);
+	else
+		data &= ~BIT(29);
+	dsi_write(msm_host, REG_DSI_VID_CFG0, data);
+}
+
 bool msm_dsi_host_is_wide_bus_enabled(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
