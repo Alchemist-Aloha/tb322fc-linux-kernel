@@ -45,6 +45,8 @@ struct panel_desc {
 	const struct drm_dsc_config *dsc_cfg;
 	const struct drm_display_mode *modes;
 	unsigned int num_modes;
+	/* the panel takes any VFP between its fastest and slowest mode */
+	bool vrr;
 
 	int (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
 
@@ -190,6 +192,21 @@ static int novatek_get_modes(struct drm_panel *panel,
 	connector->display_info.width_mm = desc->width_mm;
 	connector->display_info.height_mm = desc->height_mm;
 	connector->display_info.bpc = desc->bpc;
+
+	if (desc->vrr) {
+		struct drm_monitor_range_info *range = &connector->display_info.monitor_range;
+
+		range->min_vfreq = U16_MAX;
+		range->max_vfreq = 0;
+		for (i = 0; i < desc->num_modes; i++) {
+			u16 hz = drm_mode_vrefresh(&desc->modes[i]);
+
+			range->min_vfreq = min(range->min_vfreq, hz);
+			range->max_vfreq = max(range->max_vfreq, hz);
+		}
+		/* no-op unless the DSI host attached the property (video mode) */
+		drm_connector_set_vrr_capable_property(connector, true);
+	}
 
 	return desc->num_modes;
 }
@@ -509,6 +526,7 @@ static const struct panel_desc csot_pp8807hb1_1_desc = {
 	.modes = csot_pp8807hb1_1_modes,
 	.num_modes = ARRAY_SIZE(csot_pp8807hb1_1_modes),
 	.init_sequence = csot_pp8807hb1_1_init_seq,
+	.vrr = true,
 	.is_dual_dsi = true,
 	.has_dcs_backlight = false,
 };
