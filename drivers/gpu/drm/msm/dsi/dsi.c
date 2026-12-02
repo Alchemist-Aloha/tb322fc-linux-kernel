@@ -24,6 +24,11 @@ bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 	return msm_dsi_host_is_wide_bus_enabled(msm_dsi->host);
 }
 
+void msm_dsi_set_avr(struct msm_dsi *msm_dsi, bool enable)
+{
+	msm_dsi_host_set_avr(msm_dsi->host, enable);
+}
+
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
 {
 	struct platform_device *pdev = msm_dsi->pdev;

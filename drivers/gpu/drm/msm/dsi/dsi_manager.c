@@ -590,6 +590,13 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 		return PTR_ERR(connector);
 	}
 
+	/* Video mode can stretch VFP (AVR); the panel sets the value and range. */
+	if (!msm_dsi_is_cmd_mode(msm_dsi)) {
+		ret = drm_connector_attach_vrr_capable_property(connector);
+		if (ret)
+			return ret;
+	}
+
 	return 0;
 }
 
