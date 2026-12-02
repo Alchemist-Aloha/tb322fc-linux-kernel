@@ -332,6 +332,18 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	if (phys_enc->hw_pp->merge_3d)
 		phys_enc->hw_pp->merge_3d->ops.setup_3d_mode(phys_enc->hw_pp->merge_3d, intf_cfg.mode_3d);
 
+	/* latch the AVR limit with this enable's INTF flush; AVR stays off */
+	if (phys_enc->hw_intf->ops.setup_avr) {
+		/* not &mode: halving htotal for bonded DSI doubles its vrefresh */
+		u32 fps = drm_mode_vrefresh(&phys_enc->cached_mode);
+		u32 min_fps = dpu_encoder_get_vrr_min_fps(phys_enc->parent);
+
+		phys_enc->avr_min_fps = min_fps && min_fps < fps ? min_fps : 0;
+		phys_enc->avr_enabled = false;
+		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf, false);
+		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf, fps, phys_enc->avr_min_fps);
+	}
+
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 
 	programmable_fetch_config(phys_enc, &timing_params);
@@ -581,6 +593,27 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
 	}
 }
 
+static void dpu_encoder_phys_vid_set_avr(struct dpu_encoder_phys *phys_enc, bool enable)
+{
+	struct dpu_hw_intf *intf = phys_enc->hw_intf;
+	struct msm_dsi *dsi = NULL;
+
+	if (intf->cap->controller_id < ARRAY_SIZE(phys_enc->dpu_kms->base.dsi))
+		dsi = phys_enc->dpu_kms->base.dsi[intf->cap->controller_id];
+
+	/* the DSI host accepts a stretched VFP before AVR starts, until it stops */
+	if (enable) {
+		if (dsi)
+			msm_dsi_set_avr(dsi, true);
+		intf->ops.avr_enable(intf, true);
+	} else {
+		intf->ops.avr_enable(intf, false);
+		if (dsi)
+			msm_dsi_set_avr(dsi, false);
+	}
+	phys_enc->avr_enabled = enable;
+}
+
 static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 {
 	unsigned long lock_flags;
@@ -597,6 +630,9 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 				phys_enc->hw_intf != NULL, phys_enc->hw_ctl != NULL);
 		return;
 	}
+
+	if (phys_enc->avr_enabled)
+		dpu_encoder_phys_vid_set_avr(phys_enc, false);
 
 	if (WARN_ON(!phys_enc->hw_intf->ops.enable_timing))
 		return;
@@ -668,28 +704,52 @@ out:
 	phys_enc->enable_state = DPU_ENC_DISABLED;
 }
 
+/*
+ * Follow the CRTC's VRR_ENABLED. Called after the CTL flush; the trigger
+ * ends a stretched VFP so the flushed frame starts now.
+ */
+static void dpu_encoder_phys_vid_update_avr(struct dpu_encoder_phys *phys_enc, bool enabling)
+{
+	struct drm_crtc *crtc = phys_enc->parent->crtc;
+	bool want;
+
+	if (!phys_enc->hw_intf->ops.setup_avr)
+		return;
+
+	/* on the enabling commit the AVR limit is not latched yet */
+	want = phys_enc->avr_min_fps && !enabling && crtc && crtc->state->vrr_enabled;
+	if (want != phys_enc->avr_enabled)
+		dpu_encoder_phys_vid_set_avr(phys_enc, want);
+
+	if (phys_enc->avr_enabled) {
+		/* the read makes sure the CTL flush reached the hardware first */
+		phys_enc->hw_intf->ops.get_line_count(phys_enc->hw_intf);
+		phys_enc->hw_intf->ops.avr_trigger(phys_enc->hw_intf);
+	}
+}
+
 static void dpu_encoder_phys_vid_handle_post_kickoff(
 		struct dpu_encoder_phys *phys_enc)
 {
 	unsigned long lock_flags;
+	bool enabling = phys_enc->enable_state == DPU_ENC_ENABLING;
 
 	/*
 	 * Video mode must flush CTL before enabling timing engine
 	 * Video encoders need to turn on their interfaces now
 	 */
-	if (phys_enc->enable_state == DPU_ENC_ENABLING) {
-		if (!dpu_encoder_phys_vid_is_master(phys_enc)) {
-			phys_enc->enable_state = DPU_ENC_ENABLED;
-			return;
+	if (enabling) {
+		if (dpu_encoder_phys_vid_is_master(phys_enc)) {
+			trace_dpu_enc_phys_vid_post_kickoff(DRMID(phys_enc->parent),
+					    phys_enc->hw_intf->idx - INTF_0);
+			spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+			phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
+			spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 		}
-
-		trace_dpu_enc_phys_vid_post_kickoff(DRMID(phys_enc->parent),
-				    phys_enc->hw_intf->idx - INTF_0);
-		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
-		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
-		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 		phys_enc->enable_state = DPU_ENC_ENABLED;
 	}
+
+	dpu_encoder_phys_vid_update_avr(phys_enc, enabling);
 }
 
 static void dpu_encoder_phys_vid_irq_enable(struct dpu_encoder_phys *phys_enc)
