@@ -19,8 +19,22 @@
 #define GC08A8_HTS 3652
 #define GC08A8_VTS 2548
 #define GC08A8_EXPOSURE_MAX (GC08A8_VTS - 16)
-#define GC08A8_CODE MEDIA_BUS_FMT_SRGGB10_1X10
+#define GC08A8_REG_ORIENTATION CCI_REG8(0x0101)
+#define GC08A8_HFLIP BIT(0)
+#define GC08A8_VFLIP BIT(1)
 #define GC08A8_PIXEL_RATE 281600000
+
+static const u32 gc08a8_mbus_codes[] = {
+	[0] = MEDIA_BUS_FMT_SRGGB10_1X10,
+	[GC08A8_HFLIP] = MEDIA_BUS_FMT_SGRBG10_1X10,
+	[GC08A8_VFLIP] = MEDIA_BUS_FMT_SGBRG10_1X10,
+	[GC08A8_HFLIP | GC08A8_VFLIP] = MEDIA_BUS_FMT_SBGGR10_1X10,
+};
+
+static const struct v4l2_fract gc08a8_frame_interval = {
+	.numerator = GC08A8_HTS * GC08A8_VTS,
+	.denominator = GC08A8_PIXEL_RATE,
+};
 
 static const s64 gc08a8_link_freq[] = { 336000000 };
 static const char * const gc08a8_supply_names[] = { "dovdd", "dvdd", "avdd" };
@@ -29,6 +43,8 @@ struct gc08a8 {
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrls;
+	struct v4l2_ctrl *hflip;
+	struct v4l2_ctrl *vflip;
 	struct regmap *regmap;
 	struct clk *xclk;
 	struct gpio_desc *reset;
@@ -43,6 +59,12 @@ struct gc08a8 {
 static struct gc08a8 *to_gc08a8(struct v4l2_subdev *sd)
 {
 	return container_of(sd, struct gc08a8, sd);
+}
+
+static u8 gc08a8_orientation(const struct gc08a8 *sensor)
+{
+	return (sensor->hflip->cur.val ? GC08A8_HFLIP : 0) |
+	       (sensor->vflip->cur.val ? GC08A8_VFLIP : 0);
 }
 
 static const struct cci_reg_sequence gc08a8_init_regs[] = {
@@ -619,6 +641,7 @@ static const struct v4l2_ctrl_ops gc08a8_ctrl_ops = {
 static int gc08a8_init_controls(struct gc08a8 *sensor)
 {
 	struct v4l2_ctrl_handler *hdl = &sensor->ctrls;
+	const struct v4l2_area unit_size = { 1120, 1120 }; /* nm */
 	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl *ctrl;
 	int ret;
@@ -626,7 +649,7 @@ static int gc08a8_init_controls(struct gc08a8 *sensor)
 	ret = v4l2_fwnode_device_parse(sensor->sd.dev, &props);
 	if (ret)
 		return ret;
-	v4l2_ctrl_handler_init(hdl, 8);
+	v4l2_ctrl_handler_init(hdl, 11);
 	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ, 0, 0,
 				      gc08a8_link_freq);
 	if (ctrl)
@@ -647,13 +670,36 @@ static int gc08a8_init_controls(struct gc08a8 *sensor)
 			  4, GC08A8_EXPOSURE_MAX, 1, 0x0904);
 	v4l2_ctrl_new_std(hdl, &gc08a8_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  1024, 16384, 1, 1024);
+	sensor->hflip = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HFLIP, 0, 1, 1, 0);
+	sensor->vflip = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_VFLIP, 0, 1, 1, 0);
+	v4l2_ctrl_new_std_compound(hdl, NULL, V4L2_CID_UNIT_CELL_SIZE,
+				   v4l2_ctrl_ptr_create((void *)&unit_size),
+				   v4l2_ctrl_ptr_create(NULL),
+				   v4l2_ctrl_ptr_create(NULL));
 	v4l2_ctrl_new_fwnode_properties(hdl, &gc08a8_ctrl_ops, &props);
 	if (hdl->error) {
 		ret = hdl->error;
 		v4l2_ctrl_handler_free(hdl);
 		return ret;
 	}
+	sensor->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
+	sensor->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
 	sensor->sd.ctrl_handler = hdl;
+	return 0;
+}
+
+static int gc08a8_get_fmt(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state,
+			  struct v4l2_subdev_format *format)
+{
+	struct gc08a8 *sensor = to_gc08a8(sd);
+	int ret;
+
+	ret = v4l2_subdev_get_fmt(sd, state, format);
+	if (ret)
+		return ret;
+
+	format->format.code = gc08a8_mbus_codes[gc08a8_orientation(sensor)];
 	return 0;
 }
 
@@ -672,7 +718,7 @@ static int gc08a8_set_fmt(struct v4l2_subdev *sd,
 	format->format = (struct v4l2_mbus_framefmt) {
 		.width = GC08A8_WIDTH,
 		.height = GC08A8_HEIGHT,
-		.code = GC08A8_CODE,
+		.code = gc08a8_mbus_codes[gc08a8_orientation(sensor)],
 		.field = V4L2_FIELD_NONE,
 		.colorspace = V4L2_COLORSPACE_RAW,
 		.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT,
@@ -688,6 +734,7 @@ static int gc08a8_init_state(struct v4l2_subdev *sd,
 {
 	struct v4l2_subdev_format format = { .which = V4L2_SUBDEV_FORMAT_TRY };
 
+	*v4l2_subdev_state_get_interval(state, 0) = gc08a8_frame_interval;
 	return gc08a8_set_fmt(sd, NULL, state, &format);
 }
 
@@ -695,9 +742,11 @@ static int gc08a8_enum_code(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *state,
 			    struct v4l2_subdev_mbus_code_enum *code)
 {
+	struct gc08a8 *sensor = to_gc08a8(sd);
+
 	if (code->pad || code->index)
 		return -EINVAL;
-	code->code = GC08A8_CODE;
+	code->code = gc08a8_mbus_codes[gc08a8_orientation(sensor)];
 	return 0;
 }
 
@@ -705,12 +754,30 @@ static int gc08a8_enum_size(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *state,
 			    struct v4l2_subdev_frame_size_enum *size)
 {
-	if (size->pad || size->index || size->code != GC08A8_CODE)
+	struct gc08a8 *sensor = to_gc08a8(sd);
+
+	if (size->pad || size->index ||
+	    size->code != gc08a8_mbus_codes[gc08a8_orientation(sensor)])
 		return -EINVAL;
 	size->min_width = GC08A8_WIDTH;
 	size->max_width = GC08A8_WIDTH;
 	size->min_height = GC08A8_HEIGHT;
 	size->max_height = GC08A8_HEIGHT;
+	return 0;
+}
+
+static int gc08a8_enum_frame_interval(struct v4l2_subdev *sd,
+				     struct v4l2_subdev_state *state,
+				     struct v4l2_subdev_frame_interval_enum *fie)
+{
+	struct gc08a8 *sensor = to_gc08a8(sd);
+
+	if (fie->pad || fie->index || fie->width != GC08A8_WIDTH ||
+	    fie->height != GC08A8_HEIGHT ||
+	    fie->code != gc08a8_mbus_codes[gc08a8_orientation(sensor)])
+		return -EINVAL;
+
+	fie->interval = gc08a8_frame_interval;
 	return 0;
 }
 
@@ -754,6 +821,8 @@ static int gc08a8_s_stream(struct v4l2_subdev *sd, int enable)
 	if (!enable) {
 		ret = cci_write(sensor->regmap, CCI_REG8(0x0100), 0, NULL);
 		sensor->streaming = false;
+		__v4l2_ctrl_grab(sensor->hflip, false);
+		__v4l2_ctrl_grab(sensor->vflip, false);
 		/* Release this stream's PM reference even if either step fails. */
 		if (ret)
 			gc08a8_assert_reset(sensor);
@@ -776,6 +845,8 @@ static int gc08a8_s_stream(struct v4l2_subdev *sd, int enable)
 			    ARRAY_SIZE(gc08a8_3264x2448_regs), &ret);
 	if (!ret)
 		ret = __v4l2_ctrl_handler_setup(&sensor->ctrls);
+	cci_write(sensor->regmap, GC08A8_REG_ORIENTATION,
+		  gc08a8_orientation(sensor), &ret);
 	cci_write(sensor->regmap, CCI_REG8(0x0100), 1, &ret);
 	if (ret) {
 		gc08a8_assert_reset(sensor);
@@ -785,6 +856,8 @@ static int gc08a8_s_stream(struct v4l2_subdev *sd, int enable)
 				power_ret);
 	} else {
 		sensor->streaming = true;
+		__v4l2_ctrl_grab(sensor->hflip, true);
+		__v4l2_ctrl_grab(sensor->vflip, true);
 	}
 unlock:
 	v4l2_subdev_unlock_state(state);
@@ -798,7 +871,9 @@ static const struct v4l2_subdev_video_ops gc08a8_video_ops = {
 static const struct v4l2_subdev_pad_ops gc08a8_pad_ops = {
 	.enum_mbus_code = gc08a8_enum_code,
 	.enum_frame_size = gc08a8_enum_size,
-	.get_fmt = v4l2_subdev_get_fmt,
+	.enum_frame_interval = gc08a8_enum_frame_interval,
+	.get_frame_interval = v4l2_subdev_get_frame_interval,
+	.get_fmt = gc08a8_get_fmt,
 	.set_fmt = gc08a8_set_fmt,
 	.get_selection = gc08a8_get_selection,
 };
