@@ -11,8 +11,22 @@
 #include <linux/bug.h>
 #include <linux/errno.h>
 #include <linux/lcm.h>
+#include <media/v4l2-mediabus.h>
 
 #include "camss-format.h"
+
+void camss_format_set_mbus_colorspace(struct v4l2_mbus_framefmt *fmt)
+{
+	/* Media bus code group 0x3000 contains the Bayer formats. */
+	if ((fmt->code & 0xf000) == 0x3000) {
+		fmt->colorspace = V4L2_COLORSPACE_RAW;
+		fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+		fmt->xfer_func = V4L2_XFER_FUNC_NONE;
+		fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+	} else {
+		fmt->colorspace = V4L2_COLORSPACE_SRGB;
+	}
+}
 
 /*
  * camss_format_get_bpp - Map media bus format to bits per pixel

@@ -9,6 +9,7 @@
  */
 #include <linux/slab.h>
 #include <media/media-entity.h>
+#include <media/v4l2-common.h>
 #include <media/v4l2-dev.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
@@ -530,12 +531,18 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 	}
 
 	pix_mp->field = V4L2_FIELD_NONE;
-	pix_mp->colorspace = V4L2_COLORSPACE_SRGB;
-	pix_mp->flags = 0;
-	pix_mp->ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(pix_mp->colorspace);
-	pix_mp->quantization = V4L2_MAP_QUANTIZATION_DEFAULT(true,
-					pix_mp->colorspace, pix_mp->ycbcr_enc);
-	pix_mp->xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(pix_mp->colorspace);
+	if (v4l2_is_format_bayer(v4l2_format_info(fi->pixelformat))) {
+		pix_mp->colorspace = V4L2_COLORSPACE_RAW;
+		pix_mp->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+		pix_mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+		pix_mp->xfer_func = V4L2_XFER_FUNC_NONE;
+	} else {
+		pix_mp->colorspace = V4L2_COLORSPACE_SRGB;
+		pix_mp->ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(pix_mp->colorspace);
+		pix_mp->quantization = V4L2_MAP_QUANTIZATION_DEFAULT(true,
+						pix_mp->colorspace, pix_mp->ycbcr_enc);
+		pix_mp->xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(pix_mp->colorspace);
+	}
 
 	if (video->line_based)
 		for (i = 0; i < pix_mp->num_planes; i++) {

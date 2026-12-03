@@ -833,11 +833,10 @@ static void csid_try_format(struct csid_device *csid,
 		fmt->height = clamp_t(u32, fmt->height, 1, 8191);
 
 		fmt->field = V4L2_FIELD_NONE;
-		fmt->colorspace = V4L2_COLORSPACE_SRGB;
 
 		break;
 
-	case MSM_CSID_PAD_SRC:
+	case MSM_CSID_PAD_FIRST_SRC ... MSM_CSID_PADS_NUM - 1:
 		if (csid->testgen.nmodes == CSID_PAYLOAD_MODE_DISABLED ||
 		    csid->testgen_mode->cur.val == 0) {
 			/* Test generator is disabled, */
@@ -867,7 +866,7 @@ static void csid_try_format(struct csid_device *csid,
 		break;
 	}
 
-	fmt->colorspace = V4L2_COLORSPACE_SRGB;
+	camss_format_set_mbus_colorspace(fmt);
 }
 
 /*

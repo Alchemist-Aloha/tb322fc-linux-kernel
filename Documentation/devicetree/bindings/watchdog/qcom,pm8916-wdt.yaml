@@ -17,11 +17,11 @@ properties:
     const: qcom,pm8916-wdt
 
   interrupts:
+    description: Watchdog pretimeout (bark) interrupt
     maxItems: 1
 
 required:
   - compatible
-  - interrupts
 
 unevaluatedProperties: false
 

@@ -16,12 +16,29 @@
 
 #define S5KJNS_WIDTH 4080
 #define S5KJNS_HEIGHT 3072
+#define S5KJNS_NATIVE_WIDTH 8192
+#define S5KJNS_NATIVE_HEIGHT 6176
+#define S5KJNS_BINNING 2
+#define S5KJNS_OUTPUT_OFFSET 8
 #define S5KJNS_HTS 5840
 #define S5KJNS_VTS 3184
 #define S5KJNS_EXPOSURE_MAX (S5KJNS_VTS - 10)
-#define S5KJNS_CODE MEDIA_BUS_FMT_SGRBG10_1X10
+#define S5KJNS_HFLIP BIT(0)
+#define S5KJNS_VFLIP BIT(1)
 /* 19.2 MHz / 3 * 131 * 4 / 6, rounded to whole pixels per second. */
 #define S5KJNS_PIXEL_RATE 558933333
+
+static const u32 s5kjns_mbus_codes[] = {
+	[0] = MEDIA_BUS_FMT_SGRBG10_1X10,
+	[S5KJNS_HFLIP] = MEDIA_BUS_FMT_SRGGB10_1X10,
+	[S5KJNS_VFLIP] = MEDIA_BUS_FMT_SBGGR10_1X10,
+	[S5KJNS_HFLIP | S5KJNS_VFLIP] = MEDIA_BUS_FMT_SGBRG10_1X10,
+};
+
+static const struct v4l2_fract s5kjns_frame_interval = {
+	.numerator = S5KJNS_HTS * S5KJNS_VTS,
+	.denominator = S5KJNS_PIXEL_RATE,
+};
 
 static const s64 s5kjns_link_freq[] = { 672000000 };
 static const char * const s5kjns_supply_names[] = { "dovdd", "dvdd", "avdd" };
@@ -30,6 +47,8 @@ struct s5kjns {
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrls;
+	struct v4l2_ctrl *hflip;
+	struct v4l2_ctrl *vflip;
 	struct regmap *regmap;
 	struct clk *xclk;
 	struct gpio_desc *reset;
@@ -52,6 +71,12 @@ static const char * const s5kjns_test_pattern_menu[] = {
 static struct s5kjns *to_s5kjns(struct v4l2_subdev *sd)
 {
 	return container_of(sd, struct s5kjns, sd);
+}
+
+static u8 s5kjns_orientation(const struct s5kjns *sensor)
+{
+	return (sensor->hflip->cur.val ? S5KJNS_HFLIP : 0) |
+	       (sensor->vflip->cur.val ? S5KJNS_VFLIP : 0);
 }
 
 static const struct cci_reg_sequence s5kjns_reset_regs[] = {
@@ -350,17 +375,17 @@ static const struct cci_reg_sequence s5kjns_4080x3072_regs[] = {
 	{ CCI_REG16(0xf46a), 0xae80 },
 	{ CCI_REG16(0x0344), 0x0000 },
 	{ CCI_REG16(0x0346), 0x0000 },
-	{ CCI_REG16(0x0348), 0x1fff },
-	{ CCI_REG16(0x034a), 0x181f },
-	{ CCI_REG16(0x034c), 0x0ff0 },
-	{ CCI_REG16(0x034e), 0x0c00 },
-	{ CCI_REG16(0x0350), 0x0008 },
-	{ CCI_REG16(0x0352), 0x0008 },
+	{ CCI_REG16(0x0348), S5KJNS_NATIVE_WIDTH - 1 },
+	{ CCI_REG16(0x034a), S5KJNS_NATIVE_HEIGHT - 1 },
+	{ CCI_REG16(0x034c), S5KJNS_WIDTH },
+	{ CCI_REG16(0x034e), S5KJNS_HEIGHT },
+	{ CCI_REG16(0x0350), S5KJNS_OUTPUT_OFFSET },
+	{ CCI_REG16(0x0352), S5KJNS_OUTPUT_OFFSET },
 	{ CCI_REG16(0x0900), 0x0122 },
-	{ CCI_REG16(0x0380), 0x0002 },
-	{ CCI_REG16(0x0382), 0x0002 },
-	{ CCI_REG16(0x0384), 0x0002 },
-	{ CCI_REG16(0x0386), 0x0002 },
+	{ CCI_REG16(0x0380), S5KJNS_BINNING },
+	{ CCI_REG16(0x0382), S5KJNS_BINNING },
+	{ CCI_REG16(0x0384), S5KJNS_BINNING },
+	{ CCI_REG16(0x0386), S5KJNS_BINNING },
 	{ CCI_REG16(0x0110), 0x1002 },
 	{ CCI_REG16(0x0114), 0x0301 },
 	{ CCI_REG16(0x0116), 0x3000 },
@@ -535,7 +560,7 @@ static int s5kjns_init_controls(struct s5kjns *sensor)
 	ret = v4l2_fwnode_device_parse(sensor->sd.dev, &props);
 	if (ret)
 		return ret;
-	v4l2_ctrl_handler_init(hdl, 9);
+	v4l2_ctrl_handler_init(hdl, 11);
 	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ, 0, 0,
 				      s5kjns_link_freq);
 	if (ctrl)
@@ -556,6 +581,8 @@ static int s5kjns_init_controls(struct s5kjns *sensor)
 			  2, S5KJNS_EXPOSURE_MAX, 1, 0x0100);
 	v4l2_ctrl_new_std(hdl, &s5kjns_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  32, 2048, 1, 32);
+	sensor->hflip = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HFLIP, 0, 1, 1, 0);
+	sensor->vflip = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_VFLIP, 0, 1, 1, 0);
 	v4l2_ctrl_new_std_menu_items(hdl, &s5kjns_ctrl_ops, V4L2_CID_TEST_PATTERN,
 				     ARRAY_SIZE(s5kjns_test_pattern_menu) - 1,
 				     0, 0, s5kjns_test_pattern_menu);
@@ -565,7 +592,24 @@ static int s5kjns_init_controls(struct s5kjns *sensor)
 		v4l2_ctrl_handler_free(hdl);
 		return ret;
 	}
+	sensor->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
+	sensor->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
 	sensor->sd.ctrl_handler = hdl;
+	return 0;
+}
+
+static int s5kjns_get_fmt(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state,
+			  struct v4l2_subdev_format *format)
+{
+	struct s5kjns *sensor = to_s5kjns(sd);
+	int ret;
+
+	ret = v4l2_subdev_get_fmt(sd, state, format);
+	if (ret)
+		return ret;
+
+	format->format.code = s5kjns_mbus_codes[s5kjns_orientation(sensor)];
 	return 0;
 }
 
@@ -584,7 +628,7 @@ static int s5kjns_set_fmt(struct v4l2_subdev *sd,
 	format->format = (struct v4l2_mbus_framefmt) {
 		.width = S5KJNS_WIDTH,
 		.height = S5KJNS_HEIGHT,
-		.code = S5KJNS_CODE,
+		.code = s5kjns_mbus_codes[s5kjns_orientation(sensor)],
 		.field = V4L2_FIELD_NONE,
 		.colorspace = V4L2_COLORSPACE_RAW,
 		.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT,
@@ -600,6 +644,7 @@ static int s5kjns_init_state(struct v4l2_subdev *sd,
 {
 	struct v4l2_subdev_format format = { .which = V4L2_SUBDEV_FORMAT_TRY };
 
+	*v4l2_subdev_state_get_interval(state, 0) = s5kjns_frame_interval;
 	return s5kjns_set_fmt(sd, NULL, state, &format);
 }
 
@@ -607,9 +652,11 @@ static int s5kjns_enum_code(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *state,
 			    struct v4l2_subdev_mbus_code_enum *code)
 {
+	struct s5kjns *sensor = to_s5kjns(sd);
+
 	if (code->pad || code->index)
 		return -EINVAL;
-	code->code = S5KJNS_CODE;
+	code->code = s5kjns_mbus_codes[s5kjns_orientation(sensor)];
 	return 0;
 }
 
@@ -617,12 +664,30 @@ static int s5kjns_enum_size(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *state,
 			    struct v4l2_subdev_frame_size_enum *size)
 {
-	if (size->pad || size->index || size->code != S5KJNS_CODE)
+	struct s5kjns *sensor = to_s5kjns(sd);
+
+	if (size->pad || size->index ||
+	    size->code != s5kjns_mbus_codes[s5kjns_orientation(sensor)])
 		return -EINVAL;
 	size->min_width = S5KJNS_WIDTH;
 	size->max_width = S5KJNS_WIDTH;
 	size->min_height = S5KJNS_HEIGHT;
 	size->max_height = S5KJNS_HEIGHT;
+	return 0;
+}
+
+static int s5kjns_enum_frame_interval(struct v4l2_subdev *sd,
+				     struct v4l2_subdev_state *state,
+				     struct v4l2_subdev_frame_interval_enum *fie)
+{
+	struct s5kjns *sensor = to_s5kjns(sd);
+
+	if (fie->pad || fie->index || fie->width != S5KJNS_WIDTH ||
+	    fie->height != S5KJNS_HEIGHT ||
+	    fie->code != s5kjns_mbus_codes[s5kjns_orientation(sensor)])
+		return -EINVAL;
+
+	fie->interval = s5kjns_frame_interval;
 	return 0;
 }
 
@@ -636,16 +701,19 @@ static int s5kjns_get_selection(struct v4l2_subdev *sd,
 	switch (sel->target) {
 	case V4L2_SEL_TGT_NATIVE_SIZE:
 	case V4L2_SEL_TGT_CROP_BOUNDS:
-		sel->r = (struct v4l2_rect) { .width = 8192, .height = 6176 };
+		sel->r = (struct v4l2_rect) {
+			.width = S5KJNS_NATIVE_WIDTH,
+			.height = S5KJNS_NATIVE_HEIGHT,
+		};
 		return 0;
 	case V4L2_SEL_TGT_CROP:
 	case V4L2_SEL_TGT_CROP_DEFAULT:
-		/* Two-by-two binning followed by an eight-pixel output crop. */
+		/* Report the area sampled by the output in native pixel units. */
 		sel->r = (struct v4l2_rect) {
-			.left = 16,
-			.top = 16,
-			.width = S5KJNS_WIDTH * 2,
-			.height = S5KJNS_HEIGHT * 2,
+			.left = S5KJNS_OUTPUT_OFFSET * S5KJNS_BINNING,
+			.top = S5KJNS_OUTPUT_OFFSET * S5KJNS_BINNING,
+			.width = S5KJNS_WIDTH * S5KJNS_BINNING,
+			.height = S5KJNS_HEIGHT * S5KJNS_BINNING,
 		};
 		return 0;
 	default:
@@ -671,6 +739,8 @@ static int s5kjns_s_stream(struct v4l2_subdev *sd, int enable)
 	if (!enable) {
 		ret = cci_write(sensor->regmap, CCI_REG8(0x0100), 0, NULL);
 		sensor->streaming = false;
+		__v4l2_ctrl_grab(sensor->hflip, false);
+		__v4l2_ctrl_grab(sensor->vflip, false);
 		/* Release this stream's PM reference even if either step fails. */
 		if (ret)
 			s5kjns_assert_reset(sensor);
@@ -699,7 +769,9 @@ static int s5kjns_s_stream(struct v4l2_subdev *sd, int enable)
 	if (!ret)
 		ret = __v4l2_ctrl_handler_setup(&sensor->ctrls);
 	cci_write(sensor->regmap, CCI_REG16(0x6028), 0x4000, &ret);
-	cci_write(sensor->regmap, CCI_REG16(0x0100), 0x0100, &ret);
+	/* The low byte at 0x0101 holds the image orientation. */
+	cci_write(sensor->regmap, CCI_REG16(0x0100),
+		  0x0100 | s5kjns_orientation(sensor), &ret);
 power_off:
 	if (ret) {
 		s5kjns_assert_reset(sensor);
@@ -709,6 +781,8 @@ power_off:
 				power_ret);
 	} else {
 		sensor->streaming = true;
+		__v4l2_ctrl_grab(sensor->hflip, true);
+		__v4l2_ctrl_grab(sensor->vflip, true);
 	}
 unlock:
 	v4l2_subdev_unlock_state(state);
@@ -722,7 +796,9 @@ static const struct v4l2_subdev_video_ops s5kjns_video_ops = {
 static const struct v4l2_subdev_pad_ops s5kjns_pad_ops = {
 	.enum_mbus_code = s5kjns_enum_code,
 	.enum_frame_size = s5kjns_enum_size,
-	.get_fmt = v4l2_subdev_get_fmt,
+	.enum_frame_interval = s5kjns_enum_frame_interval,
+	.get_frame_interval = v4l2_subdev_get_frame_interval,
+	.get_fmt = s5kjns_get_fmt,
 	.set_fmt = s5kjns_set_fmt,
 	.get_selection = s5kjns_get_selection,
 };

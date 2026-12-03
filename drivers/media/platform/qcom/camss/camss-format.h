@@ -54,6 +54,10 @@ struct camss_formats {
 	const struct camss_format_info *formats;
 };
 
+struct v4l2_mbus_framefmt;
+
+void camss_format_set_mbus_colorspace(struct v4l2_mbus_framefmt *fmt);
+
 u8 camss_format_get_bpp(const struct camss_format_info *formats, unsigned int nformats, u32 code);
 unsigned int camss_format_get_bpl_alignment(const struct camss_format_info *f);
 u32 camss_format_find_code(u32 *code, unsigned int n_code, unsigned int index, u32 req_code);

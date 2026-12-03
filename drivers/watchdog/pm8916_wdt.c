@@ -170,7 +170,7 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
 		return err;
 	}
 
-	irq = platform_get_irq(pdev, 0);
+	irq = platform_get_irq_optional(pdev, 0);
 	if (irq > 0) {
 		err = devm_request_irq(dev, irq, pm8916_wdt_isr, 0,
 				       "pm8916_wdt", wdt);
