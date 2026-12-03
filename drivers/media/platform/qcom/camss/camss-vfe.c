@@ -1299,6 +1299,11 @@ static int vfe_set_stream(struct v4l2_subdev *sd, int enable)
 	return ret;
 }
 
+static bool vfe_line_is_pix(struct vfe_line *line)
+{
+	return line->id == VFE_LINE_PIX && !to_vfe(line)->res->is_lite;
+}
+
 /*
  * __vfe_get_format - Get pointer to format structure
  * @line: VFE line
@@ -1392,7 +1397,7 @@ static void vfe_try_format(struct vfe_line *line,
 		fmt->height = clamp_t(u32, fmt->height, 1, 8191);
 
 		fmt->field = V4L2_FIELD_NONE;
-		fmt->colorspace = V4L2_COLORSPACE_SRGB;
+		camss_format_set_mbus_colorspace(fmt);
 
 		break;
 
@@ -1405,7 +1410,7 @@ static void vfe_try_format(struct vfe_line *line,
 
 		fmt->code = vfe_src_pad_code(line, fmt->code, 0, code);
 
-		if (line->id == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(line)) {
 			struct v4l2_rect *rect;
 
 			rect = __vfe_get_crop(line, sd_state, which);
@@ -1416,8 +1421,6 @@ static void vfe_try_format(struct vfe_line *line,
 
 		break;
 	}
-
-	fmt->colorspace = V4L2_COLORSPACE_SRGB;
 }
 
 /*
@@ -1638,7 +1641,7 @@ static int vfe_set_format(struct v4l2_subdev *sd,
 		vfe_try_format(line, sd_state, MSM_VFE_PAD_SRC, format,
 			       fmt->which);
 
-		if (line->id != VFE_LINE_PIX)
+		if (!vfe_line_is_pix(line))
 			return 0;
 
 		/* Reset sink pad compose selection */
@@ -1673,7 +1676,7 @@ static int vfe_get_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (!vfe_line_is_pix(line))
 		return -EINVAL;
 
 	if (sel->pad == MSM_VFE_PAD_SINK)
@@ -1743,7 +1746,7 @@ static int vfe_set_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (!vfe_line_is_pix(line))
 		return -EINVAL;
 
 	if (sel->target == V4L2_SEL_TGT_COMPOSE &&
@@ -1956,7 +1959,7 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		init_completion(&l->output.sof);
 		init_completion(&l->output.reg_update);
 
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(l)) {
 			l->nformats = res->vfe.formats_pix->nformats;
 			l->formats = res->vfe.formats_pix->formats;
 		} else {
@@ -2129,7 +2132,7 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 		if (vfe->res->hw_ops->frame_start)
 			sd->flags |= V4L2_SUBDEV_FL_HAS_EVENTS;
-		if (i == VFE_LINE_PIX && vfe->res->is_lite == false)
+		if (vfe_line_is_pix(&vfe->line[i]))
 			snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d_%s",
 				 MSM_VFE_NAME, vfe->id, "pix");
 		else
@@ -2163,7 +2166,7 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		}
 
 		video_out->ops = &vfe->video_ops;
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(&vfe->line[i])) {
 			video_out->bpl_alignment = vfe_bpl_align_pix(vfe);
 			video_out->line_based = 1;
 		} else {

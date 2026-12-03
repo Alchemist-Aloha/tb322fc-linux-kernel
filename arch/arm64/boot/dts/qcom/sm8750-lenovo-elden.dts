@@ -18,6 +18,7 @@
 #include "pmih0108.dtsi"
 #include "pmk8550.dtsi"
 #include "sm8750-pmics.dtsi"
+#include "qcom-adc5-gen4.h"
 
 / {
 	model = "Lenovo Legion Y700 Gen4";
@@ -589,6 +590,30 @@
 				};
 			};
 		};
+
+		usb1-conn-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX4_THM_100K_PU(0, 7)>;
+		};
+
+		ufs-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX2_GPIO_100K_PU(0, 7)>;
+		};
+
+		fcam-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX5_GPIO_100K_PU(0, 7)>;
+		};
+
+		top-chg-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX4_GPIO_100K_PU(0, 7)>;
+		};
+
+		batt-pack-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX1_THM_100K_PU(0, 7)>;
+		};
+
+		batt2-pack-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX3_GPIO_100K_PU(0, 7)>;
+		};
 	};
 
 	wcd939x: audio-codec {
@@ -971,6 +996,7 @@
 			reg = <0 0xc2000000 0 0x400000>;
 			record-size = <0x40000>;
 			console-size = <0x200000>;
+			max-reason = <3>; /* KMSG_DUMP_EMERG; exclude normal shutdowns. */
 			no-map;
 		};
 
@@ -2059,6 +2085,11 @@
 	vdd3-supply = <&vreg_l5b_3p1>;
 };
 
+&pmih0108_temp_alarm {
+	io-channels = <&pmk8550_vadc ADC5_GEN4_DIE_TEMP(0, 7)>;
+	io-channel-names = "thermal";
+};
+
 &pon_pwrkey {
 	status = "okay";
 };
@@ -2118,7 +2149,7 @@
 	};
 };
 
-/* Channels from the stock Android overlay; the PMIH0108 ones are ADC5 Gen4, which the driver does not decode. */
+/* Channels from the stock Android Sun QRD SKU2 overlay. */
 &pmk8550_vadc {
 	channel@46 {
 		reg = <ADC5_GEN3_AMUX3_THM_100K_PU(0)>;
@@ -2223,6 +2254,69 @@
 		reg = <ADC5_GEN3_DIE_TEMP(6)>;
 		label = "pm8550ve_g_die_temp";
 		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@703 {
+		reg = <ADC5_GEN4_DIE_TEMP(0, 7)>;
+		label = "pmih0108_die_temp";
+		qcom,pre-scaling = <1 1>;
+		qcom,adc5-gen4;
+	};
+
+	channel@744 {
+		reg = <ADC5_GEN4_AMUX1_THM_100K_PU(0, 7)>;
+		label = "batt_pack_therm";
+		qcom,ratiometric;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@747 {
+		reg = <ADC5_GEN4_AMUX4_THM_100K_PU(0, 7)>;
+		label = "usb1_conn_therm";
+		qcom,ratiometric;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@74b {
+		reg = <ADC5_GEN4_AMUX2_GPIO_100K_PU(0, 7)>;
+		label = "ufs_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@74c {
+		reg = <ADC5_GEN4_AMUX3_GPIO_100K_PU(0, 7)>;
+		label = "batt2_pack_therm";
+		qcom,ratiometric;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@74d {
+		reg = <ADC5_GEN4_AMUX4_GPIO_100K_PU(0, 7)>;
+		label = "top_chg_therm";
+		qcom,ratiometric;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@75e {
+		reg = <ADC5_GEN4_AMUX5_GPIO_100K_PU(0, 7)>;
+		label = "fcam_ntc";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
 	};
 
 	channel@803 {

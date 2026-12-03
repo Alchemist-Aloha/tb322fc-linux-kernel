@@ -233,7 +233,7 @@ static void tpg_try_format(struct tpg_device *tpg,
 	fmt->width = clamp_t(u32, fmt->width, TPG_MIN_WIDTH, TPG_MAX_WIDTH);
 	fmt->height = clamp_t(u32, fmt->height, TPG_MIN_HEIGHT, TPG_MAX_HEIGHT);
 	fmt->field = V4L2_FIELD_NONE;
-	fmt->colorspace = V4L2_COLORSPACE_SRGB;
+	camss_format_set_mbus_colorspace(fmt);
 }
 
 static int tpg_enum_mbus_code(struct v4l2_subdev *sd,
