@@ -333,6 +333,15 @@ struct qcom_battmgr {
 	bool service_up;
 	bool current_inverted;
 
+	/*
+	 * Firmware that ignores the charge control thresholds: hold charging
+	 * (charge current limit 0) from the end threshold down to the start one.
+	 */
+	bool sw_charge_ctrl;
+	int charge_hold;		/* -1 until the first decision */
+	int charge_current_req;		/* user limit in uA, -1 for the maximum */
+	struct work_struct charge_work;
+
 	struct qcom_battmgr_info info;
 	struct qcom_battmgr_status status;
 	struct qcom_battmgr_ac ac;
@@ -651,7 +660,12 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
 		val->intval = battmgr->info.charge_ctrl_end;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		val->intval = battmgr->info.charge_current_limit;
+		if (battmgr->sw_charge_ctrl)
+			val->intval = battmgr->charge_current_req >= 0 ?
+				battmgr->charge_current_req :
+				battmgr->info.charge_current_limit_max;
+		else
+			val->intval = battmgr->info.charge_current_limit;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
 		val->intval = battmgr->info.charge_current_limit_max;
@@ -797,6 +811,65 @@ static int qcom_battmgr_set_charge_current_limit(struct qcom_battmgr *battmgr, i
 	return ret;
 }
 
+static int qcom_battmgr_charge_update(struct qcom_battmgr *battmgr)
+{
+	unsigned int soc, start, end;
+	int hold, want, ret;
+
+	if (!battmgr->sw_charge_ctrl || !battmgr->service_up)
+		return 0;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0);
+	if (!ret && !battmgr->info.charge_current_limit_max)
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+						    BATT_CHG_CTRL_LIM_MAX, 0);
+	if (ret)
+		goto out;
+
+	soc = battmgr->status.percent;
+	start = battmgr->info.charge_ctrl_start;
+	end = battmgr->info.charge_ctrl_end;
+	hold = battmgr->charge_hold;
+	if (end >= 100 || start >= end)
+		hold = 0;
+	else if (soc >= end)
+		hold = 1;
+	else if (soc <= start)
+		hold = 0;
+	else if (hold < 0)
+		hold = 1;	/* started in between: charge again from the start threshold */
+	if (hold != battmgr->charge_hold && battmgr->charge_hold >= 0)
+		dev_info(battmgr->dev, "charging %s at %u%%\n", hold ? "held" : "resumed", soc);
+	battmgr->charge_hold = hold;
+
+	if (hold)
+		want = 0;
+	else if (battmgr->charge_current_req >= 0)
+		want = battmgr->charge_current_req;
+	else
+		want = battmgr->info.charge_current_limit_max;
+
+	/*
+	 * Always resend: the firmware drops the limit (e.g. on charger replug)
+	 * while reading back the old value.
+	 */
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+					    BATT_CHG_CTRL_LIM, want);
+	if (!ret)
+		battmgr->info.charge_current_limit = want;
+out:
+	mutex_unlock(&battmgr->lock);
+	if (ret)
+		dev_warn_ratelimited(battmgr->dev, "charge control update failed: %d\n", ret);
+	return ret;
+}
+
+static void qcom_battmgr_charge_worker(struct work_struct *work)
+{
+	qcom_battmgr_charge_update(container_of(work, struct qcom_battmgr, charge_work));
+}
+
 static int qcom_battmgr_bat_is_writeable(struct power_supply *psy,
 					 enum power_supply_property psp)
 {
@@ -821,18 +894,42 @@ static int qcom_battmgr_bat_set_property(struct power_supply *psy,
 	if (!battmgr->service_up)
 		return -EAGAIN;
 
+	int ret = 0;
+
 	switch (psp) {
+	/*
+	 * In software mode the thresholds live here, unclamped: UPower's "off"
+	 * (start 0, end 100) must read back as such.
+	 */
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
-		return qcom_battmgr_set_charge_start_threshold(battmgr, pval->intval);
+		if (battmgr->sw_charge_ctrl) {
+			battmgr->info.charge_ctrl_start = clamp(pval->intval, 0, 100);
+			battmgr->charge_hold = -1;
+		}
+		else
+			ret = qcom_battmgr_set_charge_start_threshold(battmgr, pval->intval);
+		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
-		return qcom_battmgr_set_charge_end_threshold(battmgr, pval->intval);
+		if (battmgr->sw_charge_ctrl) {
+			battmgr->info.charge_ctrl_end = clamp(pval->intval, 0, 100);
+			/* a new limit set in between holds until the start threshold */
+			battmgr->charge_hold = -1;
+		}
+		else
+			ret = qcom_battmgr_set_charge_end_threshold(battmgr, pval->intval);
+		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		return qcom_battmgr_set_charge_current_limit(battmgr, pval->intval);
+		if (!battmgr->sw_charge_ctrl)
+			return qcom_battmgr_set_charge_current_limit(battmgr, pval->intval);
+		if (pval->intval < 0)
+			return -EINVAL;
+		battmgr->charge_current_req = pval->intval;
+		break;
 	default:
 		return -EINVAL;
 	}
 
-	return 0;
+	return ret ?: qcom_battmgr_charge_update(battmgr);
 }
 
 static const enum power_supply_property sc8280xp_bat_props[] = {
@@ -1327,9 +1424,13 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_BAT_PROPERTY:
 	case NOTIF_BAT_CHARGING_STATE:
 		power_supply_changed(battmgr->bat_psy);
+		if (battmgr->sw_charge_ctrl)
+			schedule_work(&battmgr->charge_work);
 		break;
 	case NOTIF_USB_PROPERTY:
 		power_supply_changed(battmgr->usb_psy);
+		if (battmgr->sw_charge_ctrl)
+			schedule_work(&battmgr->charge_work);
 		break;
 	case NOTIF_WLS_PROPERTY:
 		power_supply_changed(battmgr->wls_psy);
@@ -1616,10 +1717,12 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->status.power_now = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CHG_CTRL_START_THR:
-			battmgr->info.charge_ctrl_start = le32_to_cpu(resp->intval.value);
+			if (!battmgr->sw_charge_ctrl)
+				battmgr->info.charge_ctrl_start = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CHG_CTRL_END_THR:
-			battmgr->info.charge_ctrl_end = le32_to_cpu(resp->intval.value);
+			if (!battmgr->sw_charge_ctrl)
+				battmgr->info.charge_ctrl_end = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CHG_CTRL_LIM:
 			battmgr->info.charge_current_limit = le32_to_cpu(resp->intval.value);
@@ -1782,6 +1885,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	}
 out:
 	mutex_unlock(&battmgr->lock);
+	qcom_battmgr_charge_update(battmgr);
 }
 
 /*
@@ -1797,6 +1901,7 @@ static void qcom_battmgr_poll_work(struct work_struct *work)
 
 	qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CAPACITY);
 	power_supply_changed(battmgr->bat_psy);
+	qcom_battmgr_charge_update(battmgr);
 
 	schedule_delayed_work(&battmgr->poll_work, 30 * HZ);
 }
@@ -1847,6 +1952,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	battmgr->dev = dev;
 	battmgr->current_inverted = device_property_read_bool(dev->parent,
 							      "qcom,battery-current-inverted");
+	battmgr->sw_charge_ctrl = device_property_read_bool(dev->parent,
+							    "qcom,charge-control-in-software");
+	battmgr->charge_hold = -1;
+	battmgr->charge_current_req = -1;
+	if (battmgr->sw_charge_ctrl)
+		battmgr->info.charge_ctrl_end = 100;	/* no limit until userspace sets one */
 
 	psy_cfg.drv_data = battmgr;
 	psy_cfg.fwnode = dev_fwnode(&adev->dev);
@@ -1928,6 +2039,10 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		return ret;
 	ret = devm_delayed_work_autocancel(dev, &battmgr->poll_work,
 					   qcom_battmgr_poll_work);
+	if (ret)
+		return ret;
+	ret = devm_work_autocancel(dev, &battmgr->charge_work,
+				   qcom_battmgr_charge_worker);
 	if (ret)
 		return ret;
 

@@ -607,8 +607,50 @@
 			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX4_GPIO_100K_PU(0, 7)>;
 		};
 
+		/*
+		 * Battery pack: cap CPU and GPU in fixed steps at 42/45/48 C (2 C hysteresis), the levels
+		 * Android's thermal engine used. Each map pins its cooling state, the highest active one wins.
+		 */
 		batt-pack-thermal {
+			polling-delay-passive = <4000>;
 			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX1_THM_100K_PU(0, 7)>;
+
+			trips {
+				batt_pack_hot0: hot0 {
+					temperature = <42000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				batt_pack_hot1: hot1 {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				batt_pack_hot2: hot2 {
+					temperature = <48000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&batt_pack_hot0>;
+					cooling-device = <&cpu0 3 3>, <&cpu6 3 3>, <&gpu 2 2>;
+				};
+
+				map1 {
+					trip = <&batt_pack_hot1>;
+					cooling-device = <&cpu0 6 6>, <&cpu6 6 6>, <&gpu 5 5>;
+				};
+
+				map2 {
+					trip = <&batt_pack_hot2>;
+					cooling-device = <&cpu0 10 10>, <&cpu6 10 10>, <&gpu 8 8>;
+				};
+			};
 		};
 
 		batt2-pack-thermal {
@@ -826,6 +868,8 @@
 		#size-cells = <0>;
 		orientation-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
 		qcom,battery-current-inverted;
+		/* The charger firmware accepts the charge thresholds but ignores them. */
+		qcom,charge-control-in-software;
 
 		/* Long edge */
 		connector@0 {
