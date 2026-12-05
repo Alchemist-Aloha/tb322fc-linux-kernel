@@ -65,6 +65,13 @@ properties:
       The firmware reports negative battery current while charging and positive
       current while discharging, opposite to the power supply interface convention.
 
+  qcom,charge-control-in-software:
+    type: boolean
+    description:
+      The firmware accepts the battery charge control thresholds but does not
+      enforce them. The driver stops charging (charge current limit 0) once the
+      end threshold is reached and resumes at the start threshold.
+
   orientation-gpios:
     description: Array of input gpios for the Type-C connector orientation indication.
       The GPIO indication is used to detect the orientation of the Type-C connector.
